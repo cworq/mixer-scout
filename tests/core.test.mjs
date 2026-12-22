@@ -58,3 +58,11 @@ test('герои игрока: прошлое и текущий турнир с�
   const [x] = C.playerHeroes(now, 5, past); assert.deepEqual([x.n, x.w, x.sn, x.sw], [11, 7, 4, 3])
   assert.equal(C.playerHeroes(now, 5, past, true)[0].n, 3)
 })
+test('резерв за $1 не капитан, прогон драфта восстанавливает выбор', () => {
+  const pl = new Map([['c1', {id: 'c1', n: 'Low', r: 4000, roles: []}], ['c2', {id: 'c2', n: 'High', r: 8000, roles: []}], ['p1', {id: 'p1', n: 'a', r: 7000, roles: ['MID']}], ['p2', {id: 'p2', n: 'b', r: 6000, roles: ['CARRY']}]])
+  const parts = [{id: 'x', bid: 1}, {id: 'c1', bid: 50, cap: true}, {id: 'c2', bid: 49, cap: true}, {id: 'p1', bid: 40}, {id: 'p2', bid: 40}]
+  assert.ok(C.isReserve(parts[0])); assert.ok(!C.guessCaptains(parts).some(p => p.id === 'x'))
+  const r = C.replayDraft([{team: {id: 't1', name: 'Team Low'}, user: {id: 'p2'}}, {team: {id: 't2', name: 'Team Renamed'}, user: {id: 'p1'}}], parts, pl)
+  assert.deepEqual(r.map(x => [x.cap.id, x.at, x.cards.length]), [['c1', 1, 2], ['c2', 0, 1]])
+  assert.ok(Math.abs(r[0].cards.reduce((s, c) => s + c.c, 0) - 1) < 1e-9)
+})

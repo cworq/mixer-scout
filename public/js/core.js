@@ -211,6 +211,31 @@ export function simulateDraft({captains, pool, order = draftOrder(captains), don
   return new Map(P.map((p, i) => [p.id, {rank: i + 1, turn: taken[i] ? turn[i] / taken[i] : null, taken: taken[i] / runs,
     by: captains.map((c, j) => ({id: c.id, p: got[i][j] / runs, seen: seen[i][j] / runs})).sort((a, b) => b.p - a.p)}]))
 }
+// За $1 по промокоду берут резерв: такие игроки не попадают ни в капитаны, ни в драфт.
+export const isReserve = p => !(p.bid > 1)
+// Шансы карточек перед капитаном в конкретный момент драфта. taken: кого он уже взял.
+export function pickChances(captain, taken, cards, mates = () => false) {
+  const team = [captain, ...taken], main = new Set(team.map(p => p.roles?.[0])), any = new Set(team.flatMap(p => p.roles || []))
+  const w = cards.map((p, j) => Math.exp(-PICK.place * j / 10 + (p.roles?.[0] && main.has(p.roles[0]) ? 0 : PICK.main) + (p.roles?.some(x => !any.has(x)) ? PICK.any : 0) + (mates(captain.id, p.id) ? PICK.mates : 0)))
+  const sum = w.reduce((a, b) => a + b, 0)
+  return w.map(x => x / sum)
+}
+// Восстанавливаем прошлый драфт по журналу: кто выбирал, какие карточки видел, кого взял.
+export function replayDraft(picks, parts, players, mates) {
+  const P = id => players.get(id) || {id, r: 0, roles: []}, key = s => (s || '').replace(/^Team /, '').trim().toLowerCase()
+  const drafted = new Set(picks.map(e => e.user.id)), caps = guessCaptains(parts.filter(p => !drafted.has(p.id))).map(p => P(p.id)), capOf = new Map(), used = new Set()
+  const teams = [...new Map(picks.map(e => [e.team.id, e.team])).values()]
+  for (const t of teams) { const c = caps.find(c => !used.has(c.id) && key(t.name) && [key(c.n), key(c.pro)].includes(key(t.name))); if (c) { capOf.set(t.id, c); used.add(c.id) } }
+  // Капитан сменил ник: отдаём команде оставшегося капитана по порядку MMR.
+  const rest = caps.filter(c => !used.has(c.id)).sort((a, b) => a.r - b.r)
+  for (const t of teams) if (!capOf.has(t.id) && rest.length) capOf.set(t.id, rest.shift())
+  const free = picks.map(e => P(e.user.id)).sort((a, b) => b.r - a.r), got = new Map(teams.map(t => [t.id, []]))
+  return picks.map((e, i) => {
+    const cap = capOf.get(e.team.id) || {id: '', n: key(e.team.name), r: 0, roles: []}, cards = free.slice(0, WINDOW), ch = pickChances(cap, got.get(e.team.id), cards, mates), at = free.findIndex(p => p.id === e.user.id)
+    const row = {i, team: e.team, cap, cards: cards.map((p, j) => ({p, c: ch[j]})), pick: P(e.user.id), at}
+    got.get(e.team.id).push(row.pick); free.splice(at, 1); return row
+  })
+}
 export function matesIndex(tours) {
   const s = new Set()
   for (const t of tours) for (const T of t.teams) for (const a of T.players) for (const b of T.players) if (a !== b) s.add(a + b)

@@ -42,7 +42,15 @@ export function recompute() {
   db.elo = elo; db.count = count
   if (db.cur) { db.S = strengths(db.cur, db.players, elo); db.sim = simulate(db.cur, db.S); db.teamOf = new Map(db.cur.teams.flatMap(t => t.players.map(p => [p, t]))) }
 }
-const upsert = p => { const old = db.players.get(p.id) || {roles: []}; db.players.set(p.id, {...old, id: p.id, n: p.nickname, pro: p.proName, r: p.rating, lb: p.leaderboardRank ?? old.lb, acc: old.acc || steamIdOf(p.steamAvatar), win: p.win ?? old.win, lose: p.lose ?? old.lose, roles: p.preferredRoles || old.roles || []}) }
+// Ссылки на аватары временные и каждый раз новые. Держим первую 12 часов, чтобы картинки не мигали.
+const keepAvatar = p => { const a = db.avatars.get(p.id); if (p.steamAvatar && (!a || Date.now() - a.at > 432e5)) db.avatars.set(p.id, {url: p.steamAvatar, at: Date.now()}) }
+export async function loadAvatars() {
+  // Запомненные ссылки позволяют браузеру брать картинки из своего кеша.
+  for (const [id, x] of Object.entries(store.get('av') || {})) if (Date.now() - x.at < 432e5) db.avatars.set(id, x)
+  for (const t of [db.cur, db.red]) if (t) for (const x of (await gql(`{participantList(tournamentId:${t.id} first:2000){items{player{id steamAvatar}}}}`)).participantList.items) if (x.player) keepAvatar(x.player)
+  store.set('av', Object.fromEntries(db.avatars))
+}
+const upsert = p => { const old = db.players.get(p.id) || {roles: []}; keepAvatar(p); db.players.set(p.id, {...old, id: p.id, n: p.nickname, pro: p.proName, r: p.rating, lb: p.leaderboardRank ?? old.lb, acc: old.acc || steamIdOf(p.steamAvatar), win: p.win ?? old.win, lose: p.lose ?? old.lose, roles: p.preferredRoles || old.roles || []}) }
 const place = t => { const i = db.tours.findIndex(x => x.id === t.id); if (i < 0) db.tours.unshift(t); else db.tours[i] = t }
 const gameRow = g => ({m: g.matchId, s: g.status, w: g.result === 'WIN1' ? 1 : g.result === 'WIN2' ? 2 : 0, t: g.startTime || g.plannedTime, wo: g.isWalkover, a: g.team1.id, b: g.team2.id})
 const GAMES = id => `games(first:1000 filters:{tournamentId:${id}}){items{matchId status result startTime plannedTime isWalkover team1{id} team2{id}}}`
@@ -56,7 +64,7 @@ export async function refreshAll() {
     if (!d.teams.items.length) return
     const parts = d.participantList.items.filter(p => p.player)
     parts.forEach(p => upsert(p.player))
-    for (const t of d.teams.items) for (const p of t.players) { upsert(p); if (p.steamAvatar) db.avatars.set(p.id, p.steamAvatar) }
+    for (const t of d.teams.items) for (const p of t.players) upsert(p)
     db.cur = {...act, teams: d.teams.items.map(t => ({id: t.id, name: t.name, cap: t.captainId, place: t.place, players: t.players.map(p => p.id)})), games: d.games.items.filter(g => g.team1 && g.team2).map(gameRow), parts: parts.map(partRow)}
     db.order = new Map(d.tournamentTable.rows.map((r, i) => [r.team.id, i]))
     place(db.cur); db.changes = groupChanges(d.tournamentEvents.items)
@@ -68,6 +76,11 @@ export async function refreshAll() {
   else db.red = null
   await Promise.all(jobs)
   recompute(); db.liveAt = Date.now(); db.error = ''
+}
+// Журнал выборов прошлого драфта: нужен только странице прогона, поэтому грузим по запросу.
+export async function loadReplay(id = db.cur.id) {
+  const d = await gql(`{tournamentEvents(first:200 filters:{tournamentId:${id} type:[PICK_PLAYER]} sort:[CREATED_AT_DESC]){items{createdAt team{id name} user{id nickname}}}}`)
+  db.replay = {id, picks: d.tournamentEvents.items.reverse().filter(e => e.team && e.user)}
 }
 // Во время драфта капитанов: кого уже выбрали и какие карточки сейчас перед капитаном.
 export async function refreshPicks(id) {
