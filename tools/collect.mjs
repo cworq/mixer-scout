@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {compactMatch, steamIdOf, packBase, packHist, buildElo, wardsOf, teamWards, allWards, NEW_MAP, setLineups, fixParts} from '../public/js/core.js'
+import {compactMatch, steamIdOf, packBase, packHist, buildElo, wardsOf, teamWards, allWards, NEW_MAP, setLineups, fixParts, fixSides, inferAcc} from '../public/js/core.js'
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const storeDir = path.join(root, 'store'), out = path.join(root, 'public/data')
 fs.mkdirSync(storeDir, {recursive: true}); fs.mkdirSync(out, {recursive: true})
@@ -62,6 +62,8 @@ const full = lists.flat().sort((a, b) => Date.parse(b.startTime) - Date.parse(a.
 console.log('Турниров:', full.length, 'игр:', full.reduce((s, t) => s + t.games.length, 0))
 
 // Один человек на разных площадках имеет разные id. Сводим по Steam к id основного сайта.
+const matches = new Map(full.map(t => [t.id, new Map((read(S(`matches-${t.id}.json`), [])).map(m => [m.id, m]))]))
+for (const t of full) if (t.kind) { const found = inferAcc(t, matches.get(t.id)); for (const p of t.parts) if (!p.acc && found.has(p.id)) p.acc = found.get(p.id) }
 const byAcc = new Map()
 for (const t of full) if (!t.kind) for (const p of t.parts) if (p.acc && !byAcc.has(p.acc)) byAcc.set(p.acc, p.id)
 for (const t of full) if (t.kind) for (const p of t.parts) if (p.acc && !byAcc.has(p.acc)) byAcc.set(p.acc, p.id)
@@ -69,7 +71,6 @@ for (const t of full) if (t.kind) { const map = new Map(t.parts.map(p => [p.id, 
 
 const cur = full.find(t => !t.kind && t.status === 'ACTIVE') || full.find(t => !t.kind && t.games.length)
 const red = full.find(t => !t.kind && ['REDUCTION', 'SEED'].includes(t.status))
-const matches = new Map(full.map(t => [t.id, new Map((read(S(`matches-${t.id}.json`), [])).map(m => [m.id, m]))]))
 // Кто и когда появился в редукционе: API времени не отдаёт, поэтому записываем сами.
 if (red) {
   const f = S(`red-${red.id}.json`), log = read(f, {id: red.id, seen: {}, price: []}), now = Math.round(Date.now() / 60000)
@@ -82,7 +83,7 @@ save(O('heroes.json'), await (async () => { try { const h = await (await fetch('
 function publish() {
   const players = {}
   for (const k of [false, true]) for (const t of full) if (!!t.kind === k) for (const p of t.parts) { const x = players[p.id] ??= {n: p.n, pro: p.pro, r: p.r, lb: p.lb, acc: p.acc, win: p.win, lose: p.lose, roles: p.roles}; x.acc ||= p.acc }
-  for (const t of full) fixParts(t)
+  for (const t of full) { fixSides(t, matches.get(t.id)); fixParts(t) }
   // Если кроме времени ничего не изменилось, файл не трогаем: незачем зря выкладывать сайт заново.
   const base = {...packBase(full, players, cur.id, buildElo(full.filter(t => t !== cur)).elo), excl: cur.id}, was = read(O('base.json'))
   if (JSON.stringify({...base, at: 0}) !== JSON.stringify({...was, at: 0})) save(O('base.json'), base)

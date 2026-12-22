@@ -39,11 +39,11 @@ export function packBase(full, players, curId, elo = new Map()) {
 }
 export function packHist(full, players, curId) {
   const pi = new Map(Object.keys(players).map((id, i) => [id, i])), at = p => pi.get(p) ?? -1
-  return Object.fromEntries(full.filter(t => t.id !== curId).map(t => [t.id, t.games.filter(g => g.w && !g.wo && g.la?.length > 2 && g.lb?.length > 2).map(g => [g.w, g.t, t.teams.findIndex(x => x.id === g.a), t.teams.findIndex(x => x.id === g.b), g.la.map(at), g.lb.map(at)])]))
+  return Object.fromEntries(full.filter(t => t.id !== curId).map(t => [t.id, t.games.filter(g => g.w && !g.wo && g.la?.length > 2 && g.lb?.length > 2).map(g => [g.w, g.t, t.teams.findIndex(x => x.id === g.a), t.teams.findIndex(x => x.id === g.b), g.la.map(at), g.lb.map(at), g.m])]))
 }
 // Возвращает прошлым турнирам их игры.
 export function addHist(tours, hist, ids) {
-  for (const t of tours) if (hist[t.id]) t.games = hist[t.id].map(g => ({w: g[0], t: g[1], a: t.teams[g[2]]?.id, b: t.teams[g[3]]?.id, la: g[4].map(i => ids[i]).filter(Boolean), lb: g[5].map(i => ids[i]).filter(Boolean)}))
+  for (const t of tours) if (hist[t.id]) t.games = hist[t.id].map(g => ({w: g[0], t: g[1], a: t.teams[g[2]]?.id, b: t.teams[g[3]]?.id, la: g[4].map(i => ids[i]).filter(Boolean), lb: g[5].map(i => ids[i]).filter(Boolean), m: g[6]}))
 }
 export function unpackBase(b) {
   const ids = b.players.map(p => p[0])
@@ -149,6 +149,55 @@ export function setLineups(t, lineup, moves) {
     const p = from.reduce((x, y) => n(y) < n(x) ? y : x); from.splice(from.indexOf(p), 1); to.push(p)
   }
 }
+// У части участников супермиксеров нет ссылки на Steam. Узнаём её по матчам: один и тот же незнакомый аккаунт
+// должен быть почти во всех играх человека. Возвращает «id игрока → аккаунт».
+export function inferAcc(t, matches) {
+  const acc = new Map(t.parts.map(p => [p.id, p.acc])), taken = new Set([...acc.values()].filter(Boolean)), votes = new Map(), n = new Map(), out = new Map()
+  for (const g of t.games) {
+    const m = g.la && matches.get(String(g.m)); if (m?.p.length !== 10) continue
+    const extra = m.p.filter(p => p.a && !taken.has(p.a)).map(p => p.a)
+    for (const id of [...g.la, ...g.lb]) if (!acc.get(id)) { n.set(id, (n.get(id) || 0) + 1); const v = votes.get(id) || votes.set(id, new Map()).get(id); for (const a of extra) v.set(a, (v.get(a) || 0) + 1) }
+  }
+  for (const [id, v] of votes) {
+    const [x, y] = [...v].sort((a, b) => b[1] - a[1]), all = n.get(id)
+    if (x && all >= 5 && x[1] >= all * 0.9 && (y?.[1] || 0) < x[1] * 0.8) out.set(id, x[0])
+  }
+  const count = new Map(); for (const a of out.values()) count.set(a, (count.get(a) || 0) + 1)
+  return new Map([...out].filter(([, a]) => count.get(a) === 1))
+}
+// Кто с кем играл на самом деле. Журнал замен не знает о недельных перестановках в супермиксерах, поэтому стороны
+// берём из самого матча OpenDota. Где матча нет, ставим игрока в команду, за которую он играл в ближайшие дни.
+// Если и так не выходит 5 на 5, состав стираем: лучше не показать игру, чем показать неправду.
+export function fixSides(t, matches) {
+  const acc = new Map(t.parts.map(p => [p.id, p.acc])), sure = new Map(), rest = []
+  const note = (g, when = Date.parse(g.t)) => { for (const [l, team] of [[g.la, g.a], [g.lb, g.b]]) for (const p of l) (sure.get(p) || sure.set(p, []).get(p)).push([when, team]) }
+  for (const g of t.games) {
+    if (!g.la || !g.w) continue
+    const m = matches.get(String(g.m)), ten = [...g.la, ...g.lb]
+    if (m?.p.length !== 10 || ten.length !== 10) { rest.push(g); continue }
+    const side = new Map(m.p.filter(p => p.a).map(p => [p.a, p.s])), S = [[], []], lost = []
+    for (const p of ten) { const s = side.get(acc.get(p)); s == null ? lost.push(p) : S[s].push(p) }
+    // Незнакомый аккаунт (играл с другого): место одно, если на другой стороне уже все пятеро.
+    if (S[0].length === 5) S[1].push(...lost); else if (S[1].length === 5) S[0].push(...lost)
+    else for (const p of lost) { const mates = g.la.includes(p) ? g.la : g.lb, n = s => mates.filter(q => S[s].includes(q)).length; S[n(0) > n(1) ? 0 : 1].push(p) }
+    if (S[0].length !== 5 || S[1].length !== 5) { rest.push(g); continue }
+    const agree = S[0].filter(p => g.la.includes(p)).length, clean = agree === 5 || agree === 0, a = clean ? (agree ? 0 : 1) : (g.w === 1) === (m.rw === 1) ? 0 : 1
+    g.la = S[a]; g.lb = S[1 - a]; note(g)
+  }
+  if (!t.kind) return
+  // Счёт на сайте иногда правили вручную, и победитель не совпадает с OpenDota. Такую игру выдают соседние:
+  // почти все игроки оказываются «в чужой команде». Меняем стороны местами.
+  for (let again = 0; again < 2; again++) for (const g of t.games) if (g.la?.length === 5 && !rest.includes(g)) {
+    const at = Date.parse(g.t); let same = 0, swap = 0
+    for (const [l, mine, other] of [[g.la, g.a, g.b], [g.lb, g.b, g.a]]) for (const p of l) for (const [when, team] of sure.get(p)) if (when !== at && Math.abs(when - at) < 3 * 864e5) { if (team === mine) same++; else if (team === other) swap++ }
+    if (swap > same * 2) { [g.la, g.lb] = [g.lb, g.la]; for (const [l, team] of [[g.la, g.a], [g.lb, g.b]]) for (const p of l) sure.get(p).find(x => x[0] === at)[1] = team }
+  }
+  for (const g of rest) {
+    const at = Date.parse(g.t), S = {[g.a]: [], [g.b]: []}
+    for (const p of [...g.la, ...g.lb]) { const x = (sure.get(p) || []).filter(y => y[1] === g.a || y[1] === g.b).sort((x, y) => Math.abs(x[0] - at) - Math.abs(y[0] - at))[0]; if (x) S[x[1]].push(p) }
+    if (S[g.a].length === 5 && S[g.b].length === 5) { g.la = S[g.a]; g.lb = S[g.b] } else if (!S[g.a].every(p => g.la.includes(p)) || !S[g.b].every(p => g.lb.includes(p)) || g.la.length !== 5 || g.lb.length !== 5) { delete g.la; delete g.lb }
+  }
+}
 // Mixer Cup обнуляет победы и поражения тем, кто ушёл из команды, поэтому считаем их по составам игр.
 // Оттуда же серия ночных: лучшая за турнир (nb) и текущая (run).
 export function fixParts(t) {
@@ -224,11 +273,17 @@ export function banPlan(roster, allDrafts, limit = 8, past = {}) {
 }
 
 // ---------- игроки ----------
+// Все игры двух людей: вместе или друг против друга, новые сверху.
+export function common(tours, a, b) {
+  return tours.flatMap(t => t.games.filter(g => played(g) && g.la?.length === 5 && g.lb?.length === 5).flatMap(g => {
+    const x = g.la.includes(a) ? 1 : g.lb.includes(a) ? 2 : 0, y = g.la.includes(b) ? 1 : g.lb.includes(b) ? 2 : 0
+    return x && y ? [{t, m: g.m, at: Date.parse(g.t), same: x === y, won: x === g.w}] : []
+  })).sort((p, q) => q.at - p.at)
+}
 export function mates(tours, id) {
   const m = new Map()
   for (const t of tours) {
-    const T = new Map(t.teams.map(x => [x.id, x]))
-    for (const g of t.games) if (played(g)) for (const [mine, other, won] of [[five(g, 'a', T), five(g, 'b', T), g.w === 1], [five(g, 'b', T), five(g, 'a', T), g.w === 2]]) {
+    for (const g of t.games) if (played(g) && g.la?.length === 5 && g.lb?.length === 5) for (const [mine, other, won] of [[g.la, g.lb, g.w === 1], [g.lb, g.la, g.w === 2]]) {
       if (!mine.includes(id)) continue
       const add = (q, k) => { const x = m.get(q) || {id: q, with: [0, 0], vs: [0, 0]}; x[k][won ? 0 : 1]++; m.set(q, x) }
       for (const q of mine) if (q !== id) add(q, 'with')

@@ -100,3 +100,13 @@ test('варды: свежий матч добавляется к снимку �
   assert.deepEqual(r.games[1].w.map(x => x.at(-1)), [2, 1, null])
   assert.equal(snap.who.length, 2)
 })
+
+test('стороны берутся из матча, а не из журнала замен', () => {
+  const ids = [...'abcdefghij'], parts = ids.map((id, i) => ({id, acc: i + 1})), p = ids.map((_, i) => ({a: i + 1, s: i < 5 ? 0 : 1}))
+  const g = {id: 'g', m: '1', w: 2, t: '2026-09-10T10:00:00Z', a: 'A', b: 'B', la: ['a', 'b', 'c', 'f', 'g'], lb: ['d', 'e', 'h', 'i', 'j']}
+  const t = {kind: 'super', parts, teams: [], games: [g]}
+  C.fixSides(t, new Map([['1', {id: '1', rw: 1, p}]]))
+  assert.deepEqual([g.la, g.lb], [['f', 'g', 'h', 'i', 'j'], ['a', 'b', 'c', 'd', 'e']])
+  assert.deepEqual(C.common([t], 'a', 'f').map(x => [x.same, x.won]), [[false, true]])
+  assert.deepEqual(C.mates([t], 'a').find(x => x.id === 'f'), {id: 'f', with: [0, 0], vs: [1, 0]})
+})
