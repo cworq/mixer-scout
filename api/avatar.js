@@ -1,12 +1,16 @@
 // Аватарка для карточки. Хранилище Mixer Cup не разрешает чужим сайтам вставлять фото в картинку,
-// поэтому карточка берёт его через нас. Пропускаем только аватарки Mixer Cup, другие адреса нельзя.
-const OK = /^https:\/\/s3\.eu-central-1\.amazonaws\.com\/avulus-mixercup-media-prod\/images\/avatars\/\d{17}\.(jpg|jpeg|png|webp)\?/
+// поэтому карточка берёт его через нас. Ссылки живут около часа, так что каждый раз спрашиваем свежую по id игрока.
+const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const no = (status, text) => new Response(text, {status, headers: {'cache-control': 'no-store'}})
 export async function GET(request) {
-  const u = new URL(request.url).searchParams.get('u') || ''
-  if (!OK.test(u)) return new Response('Нельзя', {status: 400})
+  const id = new URL(request.url).searchParams.get('id') || ''
+  if (!ID.test(id)) return no(400, 'Нужен id игрока')
   try {
-    const r = await fetch(u, {redirect: 'error', signal: AbortSignal.timeout(8000)}), type = r.headers.get('content-type') || ''
-    if (!r.ok || !/^image\/(jpeg|png|webp)$/.test(type) || +r.headers.get('content-length') > 2e6) return new Response('Нет фото', {status: 404})
-    return new Response(await r.arrayBuffer(), {headers: {'content-type': type, 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff'}})
-  } catch { return new Response('Нет фото', {status: 502}) }
+    const q = await fetch('https://api.mixer-cup.gg', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({query: `{player(id:"${id}"){steamAvatar}}`}), signal: AbortSignal.timeout(6000)})
+    const u = (await q.json()).data?.player?.steamAvatar
+    if (!u || !u.startsWith('https://')) return no(404, 'Нет фото')
+    const r = await fetch(u, {signal: AbortSignal.timeout(6000)}), type = r.headers.get('content-type') || ''
+    if (!r.ok || !/^image\/(jpeg|png|webp)$/.test(type)) return no(404, 'Нет фото')
+    return new Response(await r.arrayBuffer(), {headers: {'content-type': type, 'cache-control': 'public, max-age=3600, s-maxage=86400', 'x-content-type-options': 'nosniff'}})
+  } catch { return no(502, 'Нет фото') }
 }

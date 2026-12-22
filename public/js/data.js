@@ -6,7 +6,7 @@ export async function gql(query) {
   const r = await fetch('https://api.mixer-cup.gg', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({query}), signal: AbortSignal.timeout(25000)})
   const j = await r.json(); if (!r.ok || j.errors) throw Error('api'); return j.data
 }
-const file = async f => { const r = await fetch('data/' + f); if (!r.ok) throw Error(f); return r.json() }
+const file = async (f, o) => { const r = await fetch('data/' + f, o); if (!r.ok) throw Error(f); return r.json() }
 
 export async function loadBase() {
   const [base, heroes] = await Promise.all([file('base.json').then(unpackBase), file('heroes.json')])
@@ -25,7 +25,7 @@ export async function loadDrafts() {
 // Игры прошлых турниров: только для страницы игрока, грузим по запросу.
 let histJob = null
 export const loadHist = () => histJob ??= file('hist.json').then(h => { addHist(db.tours, h, db.ids); db.hist = true }, e => { histJob = null; throw e })
-export const loadWards = id => file(`wards/${id}.json`).then(x => { db.wards.set(id, {...x, at: Date.now()}) }, () => { db.wards.set(id, {who: [], games: [], at: Date.now()}) })
+export const loadWards = id => file(`wards/${id}.json`, {cache: 'no-cache'}).then(x => { db.wards.set(id, {...x, at: Date.now()}) }, () => { db.wards.set(id, {who: [], games: [], at: Date.now()}) })
 // Снимок вардов плюс матчи, сыгранные после него.
 export function wardsFor(id) {
   const x = db.wards.get(id); if (!x) return null
@@ -62,11 +62,11 @@ export function recompute() {
   const {elo} = buildElo(db.cur ? [db.cur] : [], db.baseElo)
   if (db.cur) { db.S = strengths(db.cur, db.players, elo); db.sim = simulate(db.cur, db.S); db.teamOf = new Map(db.cur.teams.flatMap(t => t.players.map(p => [p, t]))) }
 }
-// Ссылки на аватары временные и каждый раз новые. Держим первую 12 часов, чтобы картинки не мигали.
-const keepAvatar = p => { const a = db.avatars.get(p.id); if (p.steamAvatar && (!a || Date.now() - a.at > 432e5)) db.avatars.set(p.id, {url: p.steamAvatar, at: Date.now()}) }
+// Ссылки на аватары временные и каждый раз новые. Живут они около часа. Держим первую 40 минут, чтобы картинки не мигали.
+const keepAvatar = p => { const a = db.avatars.get(p.id); if (p.steamAvatar && (!a || Date.now() - a.at > 24e5)) db.avatars.set(p.id, {url: p.steamAvatar, at: Date.now()}) }
 export async function loadAvatars() {
   // Запомненные ссылки позволяют браузеру брать картинки из своего кеша.
-  for (const [id, x] of Object.entries(store.get('av') || {})) if (Date.now() - x.at < 432e5) db.avatars.set(id, x)
+  for (const [id, x] of Object.entries(store.get('av') || {})) if (Date.now() - x.at < 24e5) db.avatars.set(id, x)
   for (const t of [db.cur, db.red]) if (t) for (const x of (await gql(`{participantList(tournamentId:${t.id} first:2000){items{player{id steamAvatar}}}}`)).participantList.items) if (x.player) keepAvatar(x.player)
   store.set('av', Object.fromEntries(db.avatars))
 }

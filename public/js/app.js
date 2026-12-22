@@ -451,8 +451,7 @@ document.addEventListener('click', e => {
 })
 // Картинка для чата. Фото берём через api/avatar: напрямую чужой сервер не даёт вставить его в картинку.
 async function photo(p) {
-  const u = db.avatars.get(p.id)?.url; if (!u) return null
-  try { const r = await fetch('api/avatar?u=' + encodeURIComponent(u), {signal: AbortSignal.timeout(9000)}); return r.ok ? await createImageBitmap(await r.blob()) : null } catch { return null }
+  try { const r = await fetch('api/avatar?id=' + encodeURIComponent(p.id), {signal: AbortSignal.timeout(9000)}); return r.ok ? await createImageBitmap(await r.blob()) : null } catch { return null }
 }
 async function card(id) {
   const p = P(id), [face] = await Promise.all([photo(P(id)), document.fonts.load('60px "Dela Gothic One"')]), c = career(id), W = 1200, H = 675, cv = Object.assign(document.createElement('canvas'), {width: W, height: H}), x = cv.getContext('2d')
