@@ -10,7 +10,8 @@ test('steamIdOf достаёт account id из ссылки на аватар', 
 test('упаковка снимка обратима', () => {
   const t = mk(); t.parts = [{id: 'A0', st: 'ACTIVE', bid: 41.5, q: null, cap: true, w: 2, l: 0, earn: 20, team: 'A'}]
   const pl = Object.fromEntries(t.teams.flatMap(x => x.players).map(id => [id, {n: id, r: 7000, roles: []}]))
-  const u = C.unpackBase(JSON.parse(JSON.stringify(C.packBase([t], pl))))
+  const u = C.unpackBase(JSON.parse(JSON.stringify({...C.packBase([t], pl), excl: 36})))
+  assert.equal(u.excl, 36)
   assert.deepEqual(u.tours[0].teams[0].players, t.teams[0].players)
   assert.equal(u.tours[0].teams[0].cap, 'A0'); assert.equal(u.tours[0].games[1].b, 'A')
   assert.equal(u.tours[0].parts[0].team, 'A'); assert.equal(u.players.get('A0').r, 7000)

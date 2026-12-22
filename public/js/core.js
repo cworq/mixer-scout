@@ -34,7 +34,7 @@ export function unpackBase(b) {
     teams: t.teams.map(x => ({id: x[0], name: x[1], cap: ids[x[2]], place: x[3], players: x[4].map(i => ids[i]).filter(Boolean)})),
     games: t.games.map(g => ({m: g[0], s: g[1], w: g[2], t: g[3], wo: !!g[4], a: t.teams[g[5]]?.[0], b: t.teams[g[6]]?.[0], ...(g[7] && {la: g[7].map(i => ids[i]), lb: g[8].map(i => ids[i])})})).filter(g => g.a && g.b),
     parts: t.parts.map(p => ({id: ids[p[0]], st: p[1], bid: p[2], q: p[3], cap: !!p[4], w: p[5], l: p[6], earn: p[7], team: t.teams[p[8]]?.[0] || null}))}))
-  return {at: b.at, players, tours}
+  return {at: b.at, excl: b.excl, players, tours}
 }
 
 // ---------- модель силы ----------
