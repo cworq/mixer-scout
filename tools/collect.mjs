@@ -100,6 +100,7 @@ const skip = read(S('skip.json'), {}), queue = all.filter(j => (skip[j.m] || 0) 
 console.log('Не хватает матчей:', all.length, 'в этом запуске:', queue.length)
 // Одна общая очередь: 50 запросов в минуту при лимите 60. На 429 ждём новую минуту и возвращаем матч в очередь.
 let ok = 0, bad = 0, slot = 0, stop = false, waits = 0
+const errors = {}
 const dirty = new Set()
 const flush = () => { for (const id of dirty) save(S(`matches-${id}.json`), [...matches.get(id).values()].sort((a, b) => a.t - b.t)); dirty.clear(); save(S('skip.json'), skip) }
 async function worker() {
@@ -111,13 +112,13 @@ async function worker() {
         if (++waits > 40 || Number(r.headers.get('x-rate-limit-remaining-day') ?? 1) <= 0) { console.log('Лимит OpenDota, остальное в следующий раз'); stop = true; break }
         queue.unshift(job); slot = Math.max(slot, Date.now() + 61000 - Date.now() % 60000); continue
       }
-      if (!r.ok) throw Error(r.status)
-      const c = compactMatch(await r.json()); if (!c || !c.pb.length) throw Error('пустой матч')
+      if (!r.ok) throw Object.assign(Error('ответ ' + r.status), {gone: r.status === 404})
+      const c = compactMatch(await r.json()); if (!c || !c.pb.length) throw Object.assign(Error('пустой матч'), {gone: true})
       matches.get(job.t).set(c.id, c); dirty.add(job.t); ok++
       if (ok % 50 === 0) { console.log(ok, 'готово, осталось', queue.length); flush() }
-    } catch { if (++job.tries < 2) queue.push(job); else { bad++; if (job.t !== cur.id) skip[job.m] = (skip[job.m] || 0) + 1 } }
+    } catch (e) { if (++job.tries < 2) queue.push(job); else { bad++; const why = e.cause?.code || e.message; errors[why] = (errors[why] || 0) + 1; if (e.gone && job.t !== cur.id) skip[job.m] = (skip[job.m] || 0) + 1 } }
   }
 }
 await Promise.all([0, 1, 2, 3].map(worker))
 flush(); publish()
-console.log('Матчи: +' + ok, 'не удалось:', bad)
+console.log('Матчи: +' + ok, 'не удалось:', bad, bad ? JSON.stringify(errors) : '')
