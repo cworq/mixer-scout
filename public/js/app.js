@@ -1,5 +1,5 @@
 import * as C from './core.js'
-import {db, store, loadBase, loadDrafts, topUpDrafts, fetchDraft, refreshAll, pulse, cutoffs, loadReplay, loadAvatars, loadHist, loadWards} from './data.js'
+import {db, store, loadBase, loadDrafts, topUpDrafts, fetchDraft, refreshAll, pulse, cutoffs, loadReplay, loadAvatars, loadHist, loadWards, wardsFor} from './data.js'
 
 // ---------- шаблоны: всё, что подставлено, экранируется само ----------
 class Raw { constructor(s) { this.s = s } toString() { return this.s } }
@@ -94,8 +94,9 @@ const fact = (label, value, note, cls = '') => html`<div><dt>${label}</dt><dd cl
 const tabs = (items, cur) => html`<div class="row">${items.map(([href, label]) => html`<a class="btn" ${href === cur ? new Raw('aria-current="true"') : ''} href="#/${href}">${label}</a>`)}</div>`
 const PLAYERS = [['players', 'Все'], ['players/now', 'В составах'], ['players/bench', 'Запасные'], ['heroes', 'Герои']]
 // Прогноз драфта имеет смысл, только когда места купили все 24 капитана. Резерв за $1 капитанами не считается.
-const capsReady = () => db.red?.status === 'SEED' || (db.red?.parts || []).filter(p => !C.isReserve(p) && !['REFUNDED', 'DISQUALIFIED', 'OFF'].includes(p.st)).length >= 24
-const next = () => [['reduction', 'Цена'], ...(capsReady() ? [['draft', 'К кому попаду']] : []), ['replay', 'Прошлый драфт']]
+const capsN = () => Math.min(24, (db.red?.parts || []).filter(p => !C.isReserve(p) && !['REFUNDED', 'DISQUALIFIED', 'OFF'].includes(p.st)).length)
+const capsReady = () => db.red?.status === 'SEED' || capsN() >= 24
+const next = () => [['reduction', 'Цена'], ['draft', capsReady() ? 'К кому попаду' : `К кому попаду (${capsN()} из 24)`], ['replay', 'Прошлый драфт']]
 
 // Герои игрока. foe: команда соперника, тогда отмечаем, кого из этих героев она банит.
 function heroesView(p, foe, limit = 6) {
@@ -131,12 +132,12 @@ const pages = {
     const id = me(), t = myTeam()
     if (!id || !db.players.has(id)) return hello()
     const p = P(id), g = t && nextGame(t.id)
-    if (!t) return html`${playerHead(p, true)}<p style="margin-top:24px">${inBench(id) || html`Сейчас тебя нет в составах «${db.cur.name}».`} ${capsReady() && html`<a href="#/draft/${id}">К кому попадёшь в следующем</a>`}</p>${careerFacts(id)}${playerBody(p)}`
+    if (!t) return html`${playerHead(p, true)}<p style="margin-top:24px">${inBench(id) || html`Сейчас тебя нет в составах «${db.cur.name}».`} <a href="#/draft/${id}">К кому попадёшь в следующем</a></p>${careerFacts(id)}${playerBody(p)}`
     const s = db.S.get(t.id), sim = db.sim.get(t.id), place = standings().indexOf(t) + 1
     if (!g) return html`${playerHead(p, true)}<p style="margin-top:24px">Все матчи твоей команды сыграны: ${s.w}–${s.l}, место ${place}.</p>${careerFacts(id)}${playerBody(p)}`
     const foe = g.a === t.id ? g.b : g.a, swap = db.changes.find(c => c.team.id === foe && Date.now() - c.at < 864e5 && c.in.length), later = gamesOf(t.id).filter(x => waiting(x) && x !== g).slice(0, 4), c = career(id)
     return html`${duel(g, 'h1')}
-      <div class="under"><a class="btn main" href="#/match/${gid(g)}">Разбор матча</a><a class="btn" href="#/wards/${foe}">Варды соперника</a>${isLive(g) ? TWITCH : html`<button class="btn" data-act="notify" aria-pressed="${!!store.get('notify')}">Напомнить за 30 минут</button>`}<button class="btn" data-act="ics">Все матчи в календарь</button></div>
+      <div class="under"><a class="btn main" href="#/match/${gid(g)}">Разбор матча</a><a class="btn" href="#/wards/${foe}">Варды соперника</a><button class="btn" data-act="sheet" data-id="${foe}">Шпаргалка для команды</button>${isLive(g) ? TWITCH : html`<button class="btn" data-act="notify" aria-pressed="${!!store.get('notify')}">Напомнить за 30 минут</button>`}<button class="btn" data-act="ics">Все матчи в календарь</button></div>
       ${swap && html`<p style="margin-top:18px">У соперника замена: ${swap.off.length > 0 && html`<span class="loss">${swap.off.map(x => x.n).join(', ')}</span> → `}<b>${swap.in.map(x => x.n).join(', ')}</b></p>`}
       <section><h2>Кого банить</h2>${bansView(T(foe))}</section>
       <section class="cols"><div><h2>Твои герои</h2>${heroesView(p, foe)}</div><div><h2 class="next">Кто против тебя</h2>${roster(T(foe)).map(x => playerRow(x))}</div></section>
@@ -177,7 +178,7 @@ const pages = {
     const fav = [...m.values()].sort((a, b) => b.n - a.n || b.w - a.w).slice(0, 5), ch = db.changes.filter(c => c.team.id === id)
     return html`<div class="head"><div class="row" style="gap:20px;flex-wrap:nowrap">${tmark(id)}<div><h1>${tname(id)}</h1></div></div>${g && html`<a class="btn main" href="#/match/${gid(g)}">${isLive(g) ? 'Играют сейчас' : 'Следующий матч ' + when(g.t)}</a>`}</div>
       <dl class="facts">${fact('Место', standings().indexOf(t) + 1)}${fact('Счёт', html`${s.w}–${s.l}`)}${fact('Топ-3', pct(sim.top3))}${fact('Первое место', pct(sim.top1))}</dl>
-      <div class="under"><a class="btn" href="#/wards/${id}">Где они ставят варды</a></div>
+      <div class="under"><a class="btn" href="#/wards/${id}">Где они ставят варды</a><button class="btn" data-act="sheet" data-id="${id}">Шпаргалка картинкой</button></div>
       <section><h2>Кого банить против них</h2>${bansView(t)}</section>
       <section class="cols"><div><h2>Состав</h2>${roster(t).map(p => playerRow(p, null, (p.id === t.cap ? 'капитан' + (roles(p) ? ', ' : '') : '') + roles(p)))}</div><div><h2 class="next">Чаще всего берут</h2>${fav.length ? fav.map(x => html`<div class="line">${hero(x.h)}<span class="who"><b>${heroName(x.h)}</b><span>${plural(x.n, 'раз', 'раза', 'раз')}</span></span><span class="end n">${x.w}–${x.n - x.w}</span></div>`) : html`<p class="dim">Драфтов пока нет.</p>`}</div></section>
       <details><summary>Все матчи команды</summary>${bySlots(gamesOf(id))}</details>${ch.length > 0 && html`<details style="margin-top:0"><summary>Замены: ${ch.length}</summary>${changes(ch)}</details>`}`
@@ -222,7 +223,13 @@ const pages = {
       ${r && html`<section class="cols"><div><h2>Купили место: ${main.length} из 120</h2>${main.length ? main.map(row) : html`<p class="dim">Пока никто. Обычно покупают в последние дни, когда цена упадёт.</p>`}</div><div><h2 class="next">Резерв за $1: ${res.length}</h2><p class="dim small">Это регистрация по промокоду. В капитаны и в драфт с ней не попадают, но могут позвать на замену.</p>${res.map(x => row(x))}</div></section>`}`
   },
   draft(arg) {
-    if (!capsReady()) return html`<div class="head"><h1>Капитанов пока нет</h1>${tabs(next(), 'draft')}</div><p>Прогноз появится, когда места купят 24 капитана.</p>`
+    if (!capsReady()) {
+      const r = db.red, n = capsN(), last = cutoffs()[0], soon = r && last && db.price && db.price.v > last.k && Date.now() + C.minutesTo(db.price.v, last.k, db.perMin) * 6e4
+      return html`<div class="head"><h1>К кому попадёшь: скоро</h1>${tabs(next(), 'draft')}</div>
+        <div class="panel wait"><p class="n big">${n} из 24</p><p class="dim">капитанов готово</p><p>${n ? 'Столько капитанов уже купили место.' : 'Капитаны ещё не купили места.'} Как только наберутся все 24, здесь сам появится прогноз: к какому капитану ты попадёшь и с каким шансом.</p><div class="bar"><i style="width:${n / .24}%"></i></div>
+        ${soon ? html`<p>Ориентир: ${when(soon)}. К этому времени цена упадёт до ${usd(last.k, 0)}, за столько ушло последнее место капитана в прошлый раз.</p>` : ''}${r?.seedTime && html`<p>Сам драфт начнётся ${when(r.seedTime)}.</p>`}${!r && html`<p>Набор на следующий турнир ещё не открыт.</p>`}</div>
+        <div class="under"><a class="btn main" href="#/replay">Посмотреть прошлый драфт</a><a class="btn" href="#/reduction">Цена места сейчас</a></div>`
+    }
     const id = arg || me(), p = id && db.players.has(id) && P(id), mine = db.red?.parts.find(x => x.id === id), reserve = mine && C.isReserve(mine), auto = db.red && C.guessCaptains(db.red.parts).some(x => x.id === id), asCap = store.get('ascap') ?? auto
     const you = id === me(), pick = html`<section><label class="f" style="max-width:380px">${p ? 'Посмотреть другого' : 'Твой ник'}<input id="who" type="search" autocomplete="off" placeholder="Начни вводить ник"></label><div id="wholist" style="max-width:380px"></div></section>`
     const title = !p ? 'К кому ты попадёшь' : asCap ? (you ? 'Кого ты сможешь взять' : 'Кого возьмёт ' + nick(p)) : (you ? 'К кому ты попадёшь' : 'К кому попадёт ' + nick(p))
@@ -281,7 +288,7 @@ const span = s => s.t1 <= 0 ? 'до выхода крипов' : s.t0 <= 0 ? 'с
 let heatRamp = null
 function drawWards() {
   const sel = $('#wteam'), box = $('#wlist'); if (!sel || !box) return
-  const id = sel.dataset.id, data = db.wards.get(id), all = data?.games || [], cur = all.filter(g => g.c), games = wv.past ? all : cur, old = all.length - cur.length
+  const id = sel.dataset.id, data = wardsFor(id), all = data?.games || [], cur = all.filter(g => g.c), games = wv.past ? all : cur, old = all.length - cur.length
   app.querySelectorAll('[data-w]').forEach(b => { const [k, v] = b.dataset.w.split(':'); b.setAttribute('aria-pressed', k === 'time' ? v === wv.from + '-' + wv.to : String(wv[k]) === v) })
   $('#wfrom').value = wv.from; $('#wto').value = wv.to; $('.two').style.cssText = `--a:${wv.from / 60};--b:${wv.to / 60}`
   $('#wlab').textContent = wv.to >= 60 ? (wv.from ? `С ${wv.from}-й минуты и до конца` : 'Вся игра') : `С ${wv.from}-й по ${wv.to}-ю минуту`
@@ -436,23 +443,56 @@ document.addEventListener('click', e => {
   if (b.dataset.act === 'forget') { store.set('me', null); location.hash = '#/'; render() }
   if (b.dataset.act === 'play') play()
   if (b.dataset.act === 'more') { pshow += 100; render() }
-  if (b.dataset.act === 'card') card(b.dataset.id)
+  if (b.dataset.act === 'card') { b.disabled = true; card(b.dataset.id).finally(() => { b.disabled = false }) }
+  if (b.dataset.act === 'sheet') { b.disabled = true; sheet(b.dataset.id).catch(() => alert('Не получилось собрать картинку. Попробуй ещё раз.')).finally(() => { b.disabled = false }) }
   if (b.dataset.act === 'theme') { const d = document.documentElement, dark = d.dataset.theme !== 'dark'; d.dataset.theme = dark ? 'dark' : 'light'; localStorage.theme = d.dataset.theme }
   if (b.dataset.act === 'ics') calendar()
   if (b.dataset.act === 'notify') toggleNotify()
 })
-// Картинка для чата. Аватары с чужих серверов в холст вставить нельзя, поэтому только текст.
+// Картинка для чата. Фото берём через api/avatar: напрямую чужой сервер не даёт вставить его в картинку.
+async function photo(p) {
+  const u = db.avatars.get(p.id)?.url; if (!u) return null
+  try { const r = await fetch('api/avatar?u=' + encodeURIComponent(u), {signal: AbortSignal.timeout(9000)}); return r.ok ? await createImageBitmap(await r.blob()) : null } catch { return null }
+}
 async function card(id) {
-  await document.fonts.load('60px "Dela Gothic One"')
-  const p = P(id), c = career(id), W = 1200, H = 675, cv = Object.assign(document.createElement('canvas'), {width: W, height: H}), x = cv.getContext('2d')
+  const p = P(id), [face] = await Promise.all([photo(P(id)), document.fonts.load('60px "Dela Gothic One"')]), c = career(id), W = 1200, H = 675, cv = Object.assign(document.createElement('canvas'), {width: W, height: H}), x = cv.getContext('2d')
   const css = getComputedStyle(document.documentElement), us = css.getPropertyValue('--us'), them = css.getPropertyValue('--them'), ink = '#101719'
   x.fillStyle = us; x.fillRect(0, 0, W, H); x.fillStyle = them; x.beginPath(); x.moveTo(900, 0); x.lineTo(W, 0); x.lineTo(W, H); x.lineTo(735, H); x.fill()
   const put = (t, X, Y, size, max, font = '"Dela Gothic One"') => { x.fillStyle = ink; do { x.font = `${size}px ${font}`; size -= 2 } while (x.measureText(t).width > max && size > 14); x.fillText(t, X, Y) }
+  x.save(); x.beginPath(); x.roundRect(900, 56, 244, 244, 36); x.fillStyle = ink; x.fill(); x.clip()
+  if (face) { const k = Math.min(face.width, face.height); x.drawImage(face, (face.width - k) / 2, (face.height - k) / 2, k, k, 900, 56, 244, 244) } else { x.fillStyle = '#fff'; x.font = '130px "Dela Gothic One"'; x.textAlign = 'center'; x.fillText([...nick(p)][0].toUpperCase(), 1022, 225) }
+  x.restore()
   put(nick(p), 60, 130, 84, 740); put(`${num(p.r)} MMR${roles(p) ? ', ' + roles(p) : ''}`, 60, 182, 30, 700, '"Golos Text"')
   put(usd(c.earn, 0), 60, 430, 170, 720); put(`заработал в Mixer Cup, ${ranking().pos.get(id) || '?'}-е место из ${ranking().list.length}`, 60, 490, 30, 660, '"Golos Text"')
   put(`${c.w}–${c.l}`, 60, 600, 62, 330); put('mixer.jauap.fun', 60, 645, 26, 400, '"Golos Text"')
   put(c.w + c.l ? pct(c.w / (c.w + c.l)) : '0%', 880, 430, 110, 280); put('побед', 880, 490, 30, 280, '"Golos Text"')
   cv.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'mixer-cup.png'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000) })
+}
+// Шпаргалка перед игрой: баны и первые варды соперника одной картинкой, чтобы скинуть своим в чат.
+async function sheet(id) {
+  const t = T(id), img = new Image(); img.src = 'map.webp'
+  await Promise.all([img.decode(), document.fonts.load('60px "Dela Gothic One"'), document.fonts.load('30px "Golos Text"'), document.fonts.load('600 30px "Golos Text"'), db.wards.has(id) || loadWards(id)])
+  const W = 1200, H = 1390, cv = Object.assign(document.createElement('canvas'), {width: W, height: H}), x = cv.getContext('2d'), ink = '#101719', css = getComputedStyle(document.documentElement)
+  const put = (s, X, Y, size, max, font = '"Golos Text"', col = ink) => { x.fillStyle = col; do { x.font = font.startsWith('600 ') ? `600 ${size}px ${font.slice(4)}` : `${size}px ${font}`; size -= 1 } while (x.measureText(s).width > max && size > 16); x.fillText(s, X, Y) }
+  x.fillStyle = '#e6eceb'; x.fillRect(0, 0, W, H); x.fillStyle = css.getPropertyValue('--them'); x.fillRect(0, 0, W, 190)
+  const mine = myTeam(), g = mine && gamesOf(mine.id).filter(waiting).find(g => g.a === id || g.b === id)
+  put('Против ' + tname(id), 50, 100, 66, 1100, '"Dela Gothic One"'); put(g ? (isLive(g) ? 'Игра идёт' : new Date(g.t).toLocaleString('ru-RU', {timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit'}) + ' по Москве') : db.cur.name, 50, 155, 32, 1100)
+  put('Банить', 50, 262, 40, 400, '"Dela Gothic One"')
+  C.banPlan(roster(t), allDrafts(), 6, db.past).forEach((b, i) => { const X = 50 + i % 2 * 560, Y = 318 + (i >> 1) * 62; put(`${i + 1}. ${heroName(b.h)}`, X, Y, 32, 530, '600 "Golos Text"'); put(b.by.slice(0, 2).map(o => nick(o.p)).join(', '), X + 36, Y + 27, 22, 480, '"Golos Text"', '#556164') })
+  put('Где стоят их варды', 50, 555, 40, 1100, '"Dela Gothic One"')
+  const games = wardsFor(id).games
+  for (const s of [0, 1]) {
+    const X = 50 + s * 560, Y = 640, M = 540, r = C.wardSpots(games, {type: 0, side: s, from: -200, to: 1200, top: 5})
+    put(s ? 'Когда они за Тьму' : 'Когда они за Свет', X, 618, 30, M, '600 "Golos Text"')
+    x.save(); x.beginPath(); x.roundRect(X, Y, M, M, 22); x.clip(); x.filter = 'saturate(.5) brightness(.8)'; x.drawImage(img, X, Y, M, M); x.restore()
+    r.spots.forEach((p, i) => { const [u, v] = C.wardXY(p.x, p.y); x.beginPath(); x.arc(X + u * M, Y + v * M, 20, 0, 7); x.fillStyle = '#fff'; x.fill(); x.lineWidth = 3; x.strokeStyle = ink; x.stroke(); x.textAlign = 'center'; put(i + 1 + '', X + u * M, Y + v * M + 9, 26, 40, '600 "Golos Text"'); x.textAlign = 'left' })
+    r.spots.slice(0, 5).forEach((p, i) => put(`${i + 1}. ${habit(p) ? span(p) : 'в разное время'}, ${p.n} из ${p.of} игр`, X, Y + M + 36 + i * 30, 25, M))
+    if (!r.spots.length) put('Повторов пока нет', X, Y + M + 36, 25, M)
+  }
+  put('mixer.jauap.fun', 50, H - 16, 24, 500, '"Golos Text"', '#556164')
+  const blob = await new Promise(r => cv.toBlob(r)), file = new File([blob], 'shpargalka.png', {type: 'image/png'})
+  if (matchMedia('(pointer:coarse)').matches && navigator.canShare?.({files: [file]})) try { return await navigator.share({files: [file]}) } catch (e) { if (e.name === 'AbortError') return }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
 // Календарь напомнит и при закрытом сайте.
 function calendar() {
@@ -487,6 +527,7 @@ async function boot() {
     } catch { failed() }
     setTimeout(beat, 10000)
   }
+  setInterval(() => { if (!document.hidden) topUpDrafts().then(n => { if (n) soft() }) }, 60000)
   beat(); document.addEventListener('visibilitychange', () => { if (!document.hidden) pulse().then(ch => ch ? soft() : stamp(), failed) })
   setInterval(() => { if (!document.hidden) refreshAll().then(soft, failed) }, 300000)
 }

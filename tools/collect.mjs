@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {compactMatch, steamIdOf, packBase, packHist, buildElo, wardsOf, teamWards, NEW_MAP, setLineups, fixParts} from '../public/js/core.js'
+import {compactMatch, steamIdOf, packBase, packHist, buildElo, wardsOf, teamWards, allWards, NEW_MAP, setLineups, fixParts} from '../public/js/core.js'
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const storeDir = path.join(root, 'store'), out = path.join(root, 'public/data')
 fs.mkdirSync(storeDir, {recursive: true}); fs.mkdirSync(out, {recursive: true})
@@ -92,7 +92,7 @@ function publish() {
   const wd = O('wards'), seen = [...matches.values()].flatMap(l => [...l.values()]).filter(m => m.w && m.t > NEW_MAP), names = new Set(['all.json'])
   fs.mkdirSync(wd, {recursive: true})
   for (const t of cur.teams) { names.add(t.id + '.json'); save(path.join(wd, t.id + '.json'), teamWards(cur, seen, t, i => players[i]?.acc)) }
-  save(path.join(wd, 'all.json'), {who: [], games: seen.filter(m => matches.get(cur.id).has(m.id)).flatMap(m => [0, 1].map(s => ({s, c: 1, d: m.d, w: m.w.filter(x => m.p[x[0]].s === s).map(([, ...x]) => [...x, null])})))})
+  save(path.join(wd, 'all.json'), allWards(seen.filter(m => matches.get(cur.id).has(m.id))))
   for (const f of fs.readdirSync(wd)) if (!names.has(f)) fs.unlinkSync(path.join(wd, f))
   for (const f of fs.readdirSync(out)) if (/^drafts-/.test(f) && f !== `drafts-${cur.id}.json`) fs.unlinkSync(O(f))
   // Герои каждого игрока по всем турнирам, кроме текущего (его сайт считает вживую).
@@ -109,8 +109,8 @@ publish()
 const order = [cur, ...full.filter(t => t.kind), ...full.filter(t => !t.kind && t !== cur)]
 // Варды появляются после разбора повтора, поэтому свежие матчи без них спрашиваем ещё раз.
 const needWards = m => m.t > NEW_MAP && (m.w === undefined || (m.w === null && m.t > Date.now() / 1000 - 2 * 86400))
-const all = order.flatMap(t => t.games.filter(g => g.m && g.s === 'COMPLETE' && ((matches.get(t.id).get(String(g.m))?.p.length || 0) < 10 || needWards(matches.get(t.id).get(String(g.m))))).map(g => ({t: t.id, m: g.m, tries: 0})))
-const skip = read(S('skip.json'), {}), queue = all.filter(j => (skip[j.m] || 0) < 5).slice(0, LIMIT)
+const all = order.flatMap(t => t.games.filter(g => g.m && g.s === 'COMPLETE' && ((matches.get(t.id).get(String(g.m))?.p.length || 0) < 10 || needWards(matches.get(t.id).get(String(g.m))))).map(g => ({t: t.id, m: g.m, tries: 0, max: Date.now() - Date.parse(t.startTime) > 30 * 864e5 ? 1 : 5})))
+const skip = read(S('skip.json'), {}), queue = all.filter(j => (skip[j.m] || 0) < j.max).slice(0, LIMIT)
 console.log('Не хватает матчей:', all.length, 'в этом запуске:', queue.length)
 // Одна общая очередь: 50 запросов в минуту при лимите 60. На 429 ждём новую минуту и возвращаем матч в очередь.
 let ok = 0, bad = 0, slot = 0, stop = false, waits = 0
@@ -131,7 +131,7 @@ async function worker() {
       if (!c || !c.p.every(p => p.h) || (job.t === cur.id && !c.pb.length)) throw Object.assign(Error('пустой матч'), {gone: true})
       matches.get(job.t).set(c.id, c); dirty.add(job.t); ok++
       if (ok % 50 === 0) { console.log(ok, 'готово, осталось', queue.length); flush() }
-    } catch (e) { if (++job.tries < 2) queue.push(job); else { bad++; const why = e.cause?.code || e.message; errors[why] = (errors[why] || 0) + 1; if (e.gone && job.t !== cur.id) skip[job.m] = (skip[job.m] || 0) + 1 } }
+    } catch (e) { if (++job.tries < 2 && !e.gone) queue.push(job); else { bad++; const why = e.cause?.code || e.message; errors[why] = (errors[why] || 0) + 1; if (e.gone && job.t !== cur.id) skip[job.m] = (skip[job.m] || 0) + 1 } }
   }
 }
 await Promise.all([0, 1, 2, 3].map(worker))

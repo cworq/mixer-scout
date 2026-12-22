@@ -103,6 +103,8 @@ a.line:hover b{text-decoration:underline;text-underline-offset:4px}
 .tm{flex:none;width:9px;height:40px;border-radius:3px;transform:skewX(-9deg);background:hsl(var(--h) 62% 52%);margin:0 4px}
 .game .tm{height:56px;width:11px}.head .tm{height:76px;width:15px}.hit .tm{height:28px;margin:0 11px}
 
+.wait{max-width:640px}.wait .big{font:clamp(44px,9vw,64px)/1.1 var(--big)}.wait p+p,.wait .bar+p{margin-top:12px}.wait .bar{height:10px;border-radius:9px;background:var(--line);margin:18px 0;overflow:hidden}.wait .bar i{display:block;height:100%;background:var(--ink)}
+
 /* карта вардов */
 .wctl{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:20px}.wctl select{min-width:260px;font-weight:600}
 .seg{display:inline-flex;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:3px}

@@ -1,6 +1,6 @@
 name: Обновить данные
 on:
-  schedule: [{cron: '23 * * * *'}]
+  schedule: [{cron: '11,41 * * * *'}]
   workflow_dispatch:
     inputs:
       count: {description: 'Сколько матчей докачать', default: '40'}

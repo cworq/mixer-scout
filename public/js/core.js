@@ -358,7 +358,7 @@ export function teamWards(tour, matches, team, accOf) {
   const out = [], who = [], acc = new Map(team.players.map(i => [accOf(i), i]).filter(x => x[0])), idOf = a => acc.get(a) || null
   const add = (m, s, c, ok) => {
     const w = m.w.filter(x => m.p[x[0]].s === s && ok(m.p[x[0]])).map(([i, ...x]) => { const id = idOf(m.p[i].a); let k = null; if (id) { k = who.indexOf(id); if (k < 0) k = who.push(id) - 1 } return [...x, k] })
-    if (w.filter(x => x[0] === 0).length >= (c ? 1 : 3)) out.push({s, c, d: m.d, w})
+    if (w.filter(x => x[0] === 0).length >= (c ? 1 : 3)) out.push({m: m.id, s, c, d: m.d, w})
   }
   for (const m of matches) {
     if (!m.w || m.t < NEW_MAP) continue
@@ -367,4 +367,11 @@ export function teamWards(tour, matches, team, accOf) {
     else for (const s of [0, 1]) if (m.p.some(p => p.s === s && acc.has(p.a))) add(m, s, 0, p => acc.has(p.a))
   }
   return {who, games: out}
+}
+// Все команды сразу: каждая сторона каждого матча турнира.
+export const allWards = matches => ({who: [], games: matches.filter(m => m.w).flatMap(m => [0, 1].map(s => ({m: m.id, s, c: 1, d: m.d, w: m.w.filter(x => m.p[x[0]].s === s).map(([, ...x]) => [...x, null])})))})
+// К снимку вардов добавляем матчи, которые браузер скачал сам и которых в снимке ещё нет.
+export function mergeWards(a, b) {
+  const have = new Set(a.games.map(g => g.m)), who = a.who.slice(), at = b.who.map(id => { const i = who.indexOf(id); return i < 0 ? who.push(id) - 1 : i })
+  return {...a, who, games: [...a.games, ...b.games.filter(g => !have.has(g.m)).map(g => ({...g, w: g.w.map(x => [...x.slice(0, -1), x.at(-1) == null ? null : at[x.at(-1)]])}))]}
 }

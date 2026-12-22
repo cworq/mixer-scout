@@ -1,4 +1,4 @@
-import {addHist, fixParts, setLineups, unpackBase, compactMatch, steamIdOf, buildElo, strengths, simulate, cutoff, SLOTS} from './core.js'
+import {addHist, fixParts, setLineups, unpackBase, compactMatch, steamIdOf, wardsOf, teamWards, allWards, mergeWards, buildElo, strengths, simulate, cutoff, SLOTS} from './core.js'
 const TF = 'id name status applicationTime seedTime startTime endTime maxBid winPrize losePrize team1Prize team2Prize team3Prize gamesCompleted gamesTotal'
 export const db = {players: new Map(), tours: [], cur: null, red: null, drafts: new Map(), draftsOf: new Map(), heroes: {}, avatars: new Map(), changes: [], order: new Map(), price: null, perMin: 0.009, liveAt: 0, error: '', past: {}, log: null, picks: [], choices: [], sig: '', byPlayer: new Map(), wards: new Map(), hist: false}
 export const store = {get(k) { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }}
@@ -20,25 +20,39 @@ export async function loadDrafts() {
   const [list, past, log] = await Promise.all([soft(`drafts-${db.excl}.json`, []), soft('players.json', {}), soft('red.json', null)])
   for (const d of list) db.drafts.set(d.id, d)
   db.past = past; db.log = log
-  for (const g of db.cur.games) if (g.m && !db.drafts.has(String(g.m))) { const d = store.get('d:' + g.m); if (d) db.drafts.set(d.id, d) }
+  for (const g of db.cur.games) if (g.m && !db.drafts.has(String(g.m))) { const d = store.get('d:' + g.m); if (d && 'w' in d) db.drafts.set(d.id, d) }
 }
 // Игры прошлых турниров: только для страницы игрока, грузим по запросу.
 let histJob = null
 export const loadHist = () => histJob ??= file('hist.json').then(h => { addHist(db.tours, h, db.ids); db.hist = true }, e => { histJob = null; throw e })
 export const loadWards = id => file(`wards/${id}.json`).then(x => { db.wards.set(id, {...x, at: Date.now()}) }, () => { db.wards.set(id, {who: [], games: [], at: Date.now()}) })
+// Снимок вардов плюс матчи, сыгранные после него.
+export function wardsFor(id) {
+  const x = db.wards.get(id); if (!x) return null
+  const live = [...db.drafts.values()].filter(d => d.w), t = db.cur.teams.find(t => t.id === id)
+  return mergeWards(x, t ? teamWards(db.cur, live, t, i => db.players.get(i)?.acc) : allWards(live))
+}
+// Повтор матча OpenDota разбирает не сразу: пока вардов нет, матч спрашиваем ещё раз.
+const raw = d => d.w === null && Date.now() / 1000 - d.t < 21600
 export async function fetchDraft(m) {
-  if (db.drafts.has(String(m))) return db.drafts.get(String(m))
+  const have = db.drafts.get(String(m)); if (have && !raw(have)) return have
   const r = await fetch('https://api.opendota.com/api/matches/' + m, {signal: AbortSignal.timeout(25000)})
   if (!r.ok) throw Error(r.status)
-  const d = compactMatch(await r.json())
+  const j = await r.json(), d = compactMatch(j)
   if (!d || !d.pb.length) throw Error('empty')
-  db.drafts.set(d.id, d); store.set('d:' + m, d); return d
+  d.w = wardsOf(j); db.drafts.set(d.id, d); store.set('d:' + m, d); return d
 }
 // Свежие игры, которых ещё нет в снимке, браузер берёт из OpenDota сам.
+let topping = false
+const tries = new Map()
 export async function topUpDrafts() {
-  const miss = db.cur.games.filter(g => g.w && g.m && !db.drafts.has(String(g.m))).sort((a, b) => Date.parse(b.t) - Date.parse(a.t)).slice(0, 10)
-  let n = 0
-  for (const g of miss) try { await fetchDraft(g.m); n++ } catch (e) { if (e.message === '429') break }
+  if (topping) return 0
+  topping = true; let n = 0
+  try {
+    const need = g => { const d = db.drafts.get(String(g.m)); return g.w && g.m && (!d || raw(d)) && (tries.get(g.m) || 0) < 40 }
+    const miss = db.cur.games.filter(need).sort((a, b) => Date.parse(b.t) - Date.parse(a.t)).slice(0, 15)
+    for (const g of miss) try { const had = db.drafts.has(String(g.m)); tries.set(g.m, (tries.get(g.m) || 0) + 1); const d = await fetchDraft(g.m); if (!had || d.w) n++ } catch (e) { if (e.message === '429') break }
+  } finally { topping = false }
   return n
 }
 export function recompute() {

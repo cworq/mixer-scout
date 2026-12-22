@@ -10,3 +10,4 @@
 
 Команды: `npm run dev` (http://localhost:4173), `npm test`,
 `node tools/backtest.mjs` (точность прогноза матчей), `node tools/backtest-places.mjs` (честность шансов на топ-3).
+- `api/avatar.js`: функция Vercel, отдаёт аватарку Mixer Cup для карточки игрока.

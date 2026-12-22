@@ -92,3 +92,11 @@ test('варды: повтор в одном месте и времени нах
   assert.deepEqual(C.wardsOf(m), [[0, 0, 10, 200, 241, 90, 1]]); assert.equal(C.wardsOf({players: [{}]}), null)
   assert.deepEqual(C.wardXY(256, 256).map(x => Math.round(x * 100)), [50, 50])
 })
+
+test('варды: свежий матч добавляется к снимку один раз и с правильным игроком', () => {
+  const snap = {who: ['a', 'b'], games: [{m: '1', s: 0, w: [[0, 10, 1, 1, 360, 0, 1]]}]}
+  const r = C.mergeWards(snap, {who: ['c', 'b'], games: [{m: '1', s: 0, w: []}, {m: '2', s: 1, w: [[0, 20, 2, 2, 360, 0, 0], [0, 30, 2, 2, 360, 0, 1], [1, 5, 3, 3, 9, 0, null]]}]})
+  assert.equal(r.games.length, 2); assert.deepEqual(r.who, ['a', 'b', 'c'])
+  assert.deepEqual(r.games[1].w.map(x => x.at(-1)), [2, 1, null])
+  assert.equal(snap.who.length, 2)
+})
