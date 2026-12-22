@@ -10,7 +10,7 @@ test('steamIdOf достаёт account id из ссылки на аватар', 
 test('упаковка снимка обратима', () => {
   const t = mk(); t.parts = [{id: 'A0', st: 'ACTIVE', bid: 41.5, q: null, cap: true, w: 2, l: 0, earn: 20, team: 'A'}]
   const pl = Object.fromEntries(t.teams.flatMap(x => x.players).map(id => [id, {n: id, r: 7000, roles: []}]))
-  const u = C.unpackBase(JSON.parse(JSON.stringify({...C.packBase([t], pl), excl: 36})))
+  const u = C.unpackBase(JSON.parse(JSON.stringify({...C.packBase([t], pl, t.id), excl: 36})))
   assert.equal(u.excl, 36)
   assert.deepEqual(u.tours[0].teams[0].players, t.teams[0].players)
   assert.equal(u.tours[0].teams[0].cap, 'A0'); assert.equal(u.tours[0].games[1].b, 'A')
@@ -81,4 +81,14 @@ test('заработок: ночная серия рвётся при пропу
   assert.deepEqual(C.money(t, t.parts[1]), {games: 50, prize: 100, night: 15, total: 165, bid: 20})
   assert.equal(C.nightPay({id: 21}, 6), 60); assert.equal(C.nightPay({id: 'pari-2', kind: 'super'}, 6), 0)
   assert.equal(C.isNight('2026-12-22T21:00:00Z'), true); assert.equal(C.isNight('2026-12-22T04:00:00Z'), false)
+})
+
+test('варды: повтор в одном месте и времени находится, далёкие и поздние не склеиваются', () => {
+  const g = (t, x, y) => ({s: 0, d: 2400, w: [[0, t, x, y, 360, 0, 0], [0, 1500 + t * 9, 300, 200, 100, 1, 0]]})
+  const r = C.wardSpots([g(20, 200, 210), g(40, 202, 212), g(60, 199, 209), {s: 1, d: 2400, w: [[0, 20, 200, 210, 360, 0, 0]]}])
+  assert.equal(r.games, 3); assert.deepEqual([r.spots[0].n, r.spots[0].of, r.spots[0].hot, r.spots[0].t0, r.spots[0].t1, r.spots[0].end], [3, 3, 3, 20, 60, 400])
+  assert.equal(r.spots.length, 2); assert.equal(r.spots[1].hot, 1)
+  const m = {match_id: 1, duration: 1000, players: Array.from({length: 10}, (_, i) => ({obs_log: i ? [] : [{time: 10, x: 100, y: 120.5, ehandle: 7}], obs_left_log: i ? [] : [{time: 100, ehandle: 7, attackername: 'npc_dota_hero_axe'}], sen_log: []}))}
+  assert.deepEqual(C.wardsOf(m), [[0, 0, 10, 200, 241, 90, 1]]); assert.equal(C.wardsOf({players: [{}]}), null)
+  assert.deepEqual(C.wardXY(256, 256).map(x => Math.round(x * 100)), [50, 50])
 })

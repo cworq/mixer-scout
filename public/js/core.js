@@ -13,28 +13,46 @@ export function compactMatch(m) {
     ga: m.radiant_gold_adv ? m.radiant_gold_adv.filter((_, i) => i % 2 === 0) : null
   }
 }
+// Варды матча: [номер игрока 0–9, 0 обзорный или 1 сентри, секунда, x, y, сколько простоял, снял ли его соперник].
+// Координаты OpenDota в клетках по 128 единиц, храним половинки клеток, чтобы числа были целыми. null: повтор ещё не разобран.
+export function wardsOf(m) {
+  if (!m.players?.some(p => p.obs_log)) return null
+  return m.players.flatMap((p, i) => [['obs', 360], ['sen', 420]].flatMap(([key, life], type) => {
+    const left = new Map((p[key + '_left_log'] || []).map(x => [x.ehandle, x]))
+    return (p[key + '_log'] || []).map(w => { const x = left.get(w.ehandle), dur = x ? x.time - w.time : Math.min(life, m.duration - w.time); return [i, type, w.time, Math.round(w.x * 2), Math.round(w.y * 2), dur, x && dur < life - 5 && x.attackername ? 1 : 0] })
+  })).sort((a, b) => a[2] - b[2])
+}
 
 // ---------- снимок истории ----------
-export function packBase(full, players) {
+// Игры прошлых турниров нужны только странице игрока, поэтому они лежат отдельно (hist), а сила игроков уже посчитана (elo).
+export function packBase(full, players, curId, elo = new Map()) {
   const ids = Object.keys(players), pi = new Map(ids.map((id, i) => [id, i]))
   return {at: Date.now(),
-    players: ids.map(id => { const p = players[id]; return [id, p.n, p.pro, p.r, p.lb, p.acc, p.win, p.lose, p.roles] }),
+    players: ids.map(id => { const p = players[id]; return [id, p.n, p.pro, p.r, p.lb, p.acc, p.win, p.lose, p.roles, Math.round((elo.get(id) || 0) * 10) / 10] }),
     tours: full.map(({teams, games, parts, moves, v, ...t}) => {
       const ti = new Map(teams.map((x, i) => [x.id, i]))
       return {...t,
         teams: teams.map(x => [x.id, x.name, pi.get(x.cap) ?? -1, x.place, x.players.map(p => pi.get(p) ?? -1)]),
-        games: games.map(g => [g.m, g.s, g.w, g.t, g.wo ? 1 : 0, ti.get(g.a), ti.get(g.b), ...(g.la ? [g.la.map(p => pi.get(p) ?? -1), g.lb.map(p => pi.get(p) ?? -1)] : [])]),
+        games: (t.kind || t.id !== curId ? [] : games).map(g => [g.m, g.s, g.w, g.t, g.wo ? 1 : 0, ti.get(g.a), ti.get(g.b), ...(g.la ? [g.la.map(p => pi.get(p) ?? -1), g.lb.map(p => pi.get(p) ?? -1)] : [])]),
         parts: parts.map(p => [pi.get(p.id), p.st, p.bid, p.q, p.cap ? 1 : 0, p.w, p.l, p.earn, p.team ? ti.get(p.team) ?? -1 : -1, p.nb || 0])}
     })}
 }
+export function packHist(full, players, curId) {
+  const pi = new Map(Object.keys(players).map((id, i) => [id, i])), at = p => pi.get(p) ?? -1
+  return Object.fromEntries(full.filter(t => t.id !== curId).map(t => [t.id, t.games.filter(g => g.w && !g.wo && g.la?.length > 2 && g.lb?.length > 2).map(g => [g.w, g.t, t.teams.findIndex(x => x.id === g.a), t.teams.findIndex(x => x.id === g.b), g.la.map(at), g.lb.map(at)])]))
+}
+// Возвращает прошлым турнирам их игры.
+export function addHist(tours, hist, ids) {
+  for (const t of tours) if (hist[t.id]) t.games = hist[t.id].map(g => ({w: g[0], t: g[1], a: t.teams[g[2]]?.id, b: t.teams[g[3]]?.id, la: g[4].map(i => ids[i]).filter(Boolean), lb: g[5].map(i => ids[i]).filter(Boolean)}))
+}
 export function unpackBase(b) {
   const ids = b.players.map(p => p[0])
-  const players = new Map(b.players.map(p => [p[0], {id: p[0], n: p[1], pro: p[2], r: p[3], lb: p[4], acc: p[5], win: p[6], lose: p[7], roles: p[8] || []}]))
+  const players = new Map(b.players.map(p => [p[0], {id: p[0], n: p[1], pro: p[2], r: p[3], lb: p[4], acc: p[5], win: p[6], lose: p[7], roles: p[8] || []}])), elo = new Map(b.players.map(p => [p[0], p[9] || 0]))
   const tours = b.tours.map(t => ({...t,
     teams: t.teams.map(x => ({id: x[0], name: x[1], cap: ids[x[2]], place: x[3], players: x[4].map(i => ids[i]).filter(Boolean)})),
     games: t.games.map(g => ({m: g[0], s: g[1], w: g[2], t: g[3], wo: !!g[4], a: t.teams[g[5]]?.[0], b: t.teams[g[6]]?.[0], ...(g[7] && {la: g[7].map(i => ids[i]).filter(Boolean), lb: g[8].map(i => ids[i]).filter(Boolean)})})).filter(g => g.a && g.b),
     parts: t.parts.map(p => ({id: ids[p[0]], st: p[1], bid: p[2], q: p[3], cap: !!p[4], w: p[5], l: p[6], earn: p[7], team: t.teams[p[8]]?.[0] || null, nb: p[9] || 0}))}))
-  return {at: b.at, excl: b.excl, players, tours}
+  return {at: b.at, excl: b.excl, players, tours, elo, ids}
 }
 
 // ---------- модель силы ----------
@@ -44,8 +62,9 @@ export const sigmoid = x => 1 / (1 + Math.exp(-x))
 const played = g => g.w && !g.wo
 // Кто играл: пятёрка из матча, а если матча ещё нет, нынешний состав команды.
 const five = (g, side, T) => g['l' + side]?.length > 2 ? g['l' + side] : T.get(g[side])?.players || []
-export function buildElo(tours) {
-  const elo = new Map(), count = new Map()
+// start: сила игроков до этих турниров, если она уже посчитана.
+export function buildElo(tours, start) {
+  const elo = new Map(start), count = new Map()
   const games = tours.flatMap(t => {
     const T = new Map(t.teams.map(x => [x.id, x]))
     return t.games.filter(g => played(g) && T.has(g.a) && T.has(g.b)).map(g => ({t: Date.parse(g.t), w: g.w, A: five(g, 'a', T), B: five(g, 'b', T)})).filter(g => g.A.length > 2 && g.B.length > 2)
@@ -306,4 +325,46 @@ export function matesIndex(tours) {
   const s = new Set()
   for (const t of tours) for (const T of t.teams) for (const a of T.players) for (const b of T.players) if (a !== b) s.add(a + b)
   return (a, b) => s.has(a + b)
+}
+
+// ---------- варды ----------
+export const NEW_MAP = Date.parse('2026-11-18T21:28:00Z') / 1000 // патч 7.42 передвинул врата, лагеря и середину
+// Места на карте в долях от её стороны. Клетка OpenDota равна 128 единицам, карта показывает мир от −8399 до 8399.
+export const wardXY = (x, y) => [(x * 64 - 16384 + 8399) / 16798, 1 - (y * 64 - 16384 + 8399) / 16798]
+// Ищем повторы: одно и то же место (радиус около 450 единиц) в разных играх, а внутри него время, когда вард
+// ставят чаще всего (±90 секунд). games: [{s: сторона, d: длина, w: [[вид, секунда, x, y, сколько простоял, снят ли, кто ставил]]}].
+export function wardSpots(games, {type = 0, side = 0, from = -120, to = 1e5, top = 10} = {}) {
+  const list = games.filter(g => g.s === side), P = [], of = list.filter(g => g.d > from).length
+  list.forEach((g, i) => { for (const w of g.w) if (w[0] === type && w[1] < to && w[1] + w[4] > from) P.push({g: i, t: w[1], x: w[2], y: w[3], dur: w[4], kill: w[5], by: w[6]}) })
+  const cell = new Map(), key = (x, y) => (x >> 3) + '_' + (y >> 3)
+  P.forEach((p, i) => { const k = key(p.x, p.y); cell.has(k) ? cell.get(k).push(i) : cell.set(k, [i]) })
+  const near = P.map(p => { const r = []; for (let a = -8; a <= 8; a += 8) for (let b = -8; b <= 8; b += 8) for (const j of cell.get(key(p.x + a, p.y + b)) || []) { const q = P[j]; if ((q.x - p.x) ** 2 + (q.y - p.y) ** 2 <= 49) r.push(j) } return r })
+  const used = new Uint8Array(P.length), spots = [], need = Math.max(of >= 8 ? 3 : 2, of * 0.1), uniq = l => new Set(l.map(p => p.g)).size
+  const mid = a => a.slice().sort((x, y) => x - y)[a.length >> 1], main = l => { const m = {}; for (const p of l) if (p.by != null) m[p.by] = (m[p.by] || 0) + 1; return Object.entries(m).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null }
+  while (spots.length < top) {
+    let best = null, n = 0
+    for (let i = 0; i < P.length; i++) if (!used[i] && near[i].length > n) { const c = near[i].filter(j => !used[j]), m = uniq(c.map(j => P[j])); if (m > n) { n = m; best = c } }
+    if (!best || n < need) break
+    best.forEach(j => { used[j] = 1 })
+    const c = best.map(j => P[j]); let hot = [], hn = 0
+    for (const p of c) { const h = c.filter(q => Math.abs(q.t - p.t) <= 90), k = uniq(h); if (k > hn) { hn = k; hot = h } }
+    const ts = hot.map(p => p.t).sort((a, b) => a - b), avg = f => c.reduce((s, p) => s + f(p), 0) / c.length
+    spots.push({x: avg(p => p.x), y: avg(p => p.y), n, of, all: c.length, kills: c.filter(p => p.kill).length, q: [0.25, 0.75].map(k => c.map(p => p.t).sort((a, b) => a - b)[Math.floor((c.length - 1) * k)]), hot: hn, t0: ts[0], t1: ts.at(-1), end: mid(hot.map(p => p.t + p.dur)), by: main(c)})
+  }
+  return {games: list.length, points: P, spots}
+}
+// Варды команды: её игры в текущем турнире и прошлые игры нынешних игроков на той же карте.
+export function teamWards(tour, matches, team, accOf) {
+  const out = [], who = [], acc = new Map(team.players.map(i => [accOf(i), i]).filter(x => x[0])), idOf = a => acc.get(a) || null
+  const add = (m, s, c, ok) => {
+    const w = m.w.filter(x => m.p[x[0]].s === s && ok(m.p[x[0]])).map(([i, ...x]) => { const id = idOf(m.p[i].a); let k = null; if (id) { k = who.indexOf(id); if (k < 0) k = who.push(id) - 1 } return [...x, k] })
+    if (w.filter(x => x[0] === 0).length >= (c ? 1 : 3)) out.push({s, c, d: m.d, w})
+  }
+  for (const m of matches) {
+    if (!m.w || m.t < NEW_MAP) continue
+    const g = tour.games.find(g => String(g.m) === m.id)
+    if (g) { if (g.a !== team.id && g.b !== team.id) continue; const a = (g.w === 1) === (m.rw === 1) ? 0 : 1; add(m, g.a === team.id ? a : 1 - a, 1, () => true) }
+    else for (const s of [0, 1]) if (m.p.some(p => p.s === s && acc.has(p.a))) add(m, s, 0, p => acc.has(p.a))
+  }
+  return {who, games: out}
 }

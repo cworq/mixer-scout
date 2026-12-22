@@ -1,5 +1,5 @@
 import * as C from './core.js'
-import {db, store, loadBase, loadDrafts, topUpDrafts, fetchDraft, refreshAll, pulse, cutoffs, loadReplay, loadAvatars} from './data.js'
+import {db, store, loadBase, loadDrafts, topUpDrafts, fetchDraft, refreshAll, pulse, cutoffs, loadReplay, loadAvatars, loadHist, loadWards} from './data.js'
 
 // ---------- шаблоны: всё, что подставлено, экранируется само ----------
 class Raw { constructor(s) { this.s = s } toString() { return this.s } }
@@ -37,6 +37,8 @@ const letter = p => ([...nick(p)].find(c => /[\p{L}\p{N}]/u.test(c)) || '?').toU
 // Буква видна, пока картинка грузится или если её нет.
 const ava = (p, size = '') => html`<span class="ava ${size}" title="${nick(p)}" aria-hidden="true">${letter(p)}${db.avatars.has(p.id) && html`<img alt="" decoding="async" src="${db.avatars.get(p.id).url}">`}</span>`
 const capOf = t => P(t?.cap)
+// Знак команды: своя цветная полоса. Лица оставляем игрокам.
+const tmark = id => html`<i class="tm" style="--h:${Math.round(db.cur.teams.map(t => t.id).sort().indexOf(id) * 137.5 % 360)}" aria-hidden="true"></i>`
 const allDrafts = () => [...db.drafts.values()]
 const curDrafts = () => db.cur.games.map(g => g.m && db.drafts.get(String(g.m))).filter(Boolean)
 const roster = t => t.players.map(P).sort((a, b) => (b.id === t.cap) - (a.id === t.cap) || b.r - a.r)
@@ -66,7 +68,7 @@ function ranking() {
 const playerRow = (p, end, note) => html`<a class="line" href="#/player/${p.id}">${ava(p)}<span class="who"><b>${nick(p)}</b><span>${note ?? (roles(p) || 'роль не указана')}</span></span><span class="end n">${end ?? num(p.r)}</span></a>`
 const playerCell = (p, note) => html`<a class="cell" href="#/player/${p.id}">${ava(p)}<span><b>${nick(p)}</b>${note && html`<span class="dim small">${note}</span>`}</span></a>`
 function gameRow(g, mine) {
-  const p = C.winProb(db.S, g.a, g.b), side = (id, won) => html`<span class="t ${g.w && !won ? 'lost' : ''}">${id === g.b && html`<span>${tname(id)}</span>`}${ava(capOf(T(id)))}${id === g.a && html`<span>${tname(id)}</span>`}</span>`
+  const p = C.winProb(db.S, g.a, g.b), side = (id, won) => html`<span class="t ${g.w && !won ? 'lost' : ''}">${id === g.b && html`<span>${tname(id)}</span>`}${tmark(id)}${id === g.a && html`<span>${tname(id)}</span>`}</span>`
   const mid = g.w ? (g.w === 1 ? '1 : 0' : '0 : 1') : html`${isLive(g) ? 'идёт' : html`<span class="n">${pct(p)}</span>`}<span class="split"><i style="width:${p * 100}%"></i><i></i></span>`
   return html`<a class="game ${mine && (g.a === mine || g.b === mine) ? 'mine' : ''}" href="#/match/${gid(g)}">${side(g.a, g.w === 1)}<span class="m n">${mid}</span>${side(g.b, g.w === 2)}</a>`
 }
@@ -91,7 +93,9 @@ function duel(g, tag = 'h2') {
 const fact = (label, value, note, cls = '') => html`<div><dt>${label}</dt><dd class="n ${cls}">${value}${note && html`<small>${note}</small>`}</dd></div>`
 const tabs = (items, cur) => html`<div class="row">${items.map(([href, label]) => html`<a class="btn" ${href === cur ? new Raw('aria-current="true"') : ''} href="#/${href}">${label}</a>`)}</div>`
 const PLAYERS = [['players', 'Все'], ['players/now', 'В составах'], ['players/bench', 'Запасные'], ['heroes', 'Герои']]
-const NEXT = [['reduction', 'Цена'], ['draft', 'К кому попаду'], ['replay', 'Прошлый драфт']]
+// Прогноз драфта имеет смысл, только когда места купили все 24 капитана. Резерв за $1 капитанами не считается.
+const capsReady = () => db.red?.status === 'SEED' || (db.red?.parts || []).filter(p => !C.isReserve(p) && !['REFUNDED', 'DISQUALIFIED', 'OFF'].includes(p.st)).length >= 24
+const next = () => [['reduction', 'Цена'], ...(capsReady() ? [['draft', 'К кому попаду']] : []), ['replay', 'Прошлый драфт']]
 
 // Герои игрока. foe: команда соперника, тогда отмечаем, кого из этих героев она банит.
 function heroesView(p, foe, limit = 6) {
@@ -127,18 +131,18 @@ const pages = {
     const id = me(), t = myTeam()
     if (!id || !db.players.has(id)) return hello()
     const p = P(id), g = t && nextGame(t.id)
-    if (!t) return html`${playerHead(p, true)}<p style="margin-top:24px">${inBench(id) || html`Сейчас тебя нет в составах «${db.cur.name}».`} <a href="#/draft/${id}">К кому попадёшь в следующем</a></p>${careerFacts(id)}${playerBody(p)}`
+    if (!t) return html`${playerHead(p, true)}<p style="margin-top:24px">${inBench(id) || html`Сейчас тебя нет в составах «${db.cur.name}».`} ${capsReady() && html`<a href="#/draft/${id}">К кому попадёшь в следующем</a>`}</p>${careerFacts(id)}${playerBody(p)}`
     const s = db.S.get(t.id), sim = db.sim.get(t.id), place = standings().indexOf(t) + 1
     if (!g) return html`${playerHead(p, true)}<p style="margin-top:24px">Все матчи твоей команды сыграны: ${s.w}–${s.l}, место ${place}.</p>${careerFacts(id)}${playerBody(p)}`
     const foe = g.a === t.id ? g.b : g.a, swap = db.changes.find(c => c.team.id === foe && Date.now() - c.at < 864e5 && c.in.length), later = gamesOf(t.id).filter(x => waiting(x) && x !== g).slice(0, 4), c = career(id)
     return html`${duel(g, 'h1')}
-      <div class="under"><a class="btn main" href="#/match/${gid(g)}">Разбор матча</a>${isLive(g) ? TWITCH : html`<button class="btn" data-act="notify" aria-pressed="${!!store.get('notify')}">Напомнить за 30 минут</button>`}<button class="btn" data-act="ics">Все матчи в календарь</button></div>
+      <div class="under"><a class="btn main" href="#/match/${gid(g)}">Разбор матча</a><a class="btn" href="#/wards/${foe}">Варды соперника</a>${isLive(g) ? TWITCH : html`<button class="btn" data-act="notify" aria-pressed="${!!store.get('notify')}">Напомнить за 30 минут</button>`}<button class="btn" data-act="ics">Все матчи в календарь</button></div>
       ${swap && html`<p style="margin-top:18px">У соперника замена: ${swap.off.length > 0 && html`<span class="loss">${swap.off.map(x => x.n).join(', ')}</span> → `}<b>${swap.in.map(x => x.n).join(', ')}</b></p>`}
       <section><h2>Кого банить</h2>${bansView(T(foe))}</section>
       <section class="cols"><div><h2>Твои герои</h2>${heroesView(p, foe)}</div><div><h2 class="next">Кто против тебя</h2>${roster(T(foe)).map(x => playerRow(x))}</div></section>
       <section><div class="head" style="margin-bottom:20px"><h2 style="margin:0">${nick(p)}</h2><button class="btn" data-act="card" data-id="${id}">Скачать карточку</button></div><dl class="facts" style="margin-top:0">${fact('Ты заработал', usd(c.earn, 0), ranking().pos.has(id) ? `${ranking().pos.get(id)}-е место из ${num(ranking().list.length)}` : '')}${fact('Твои игры', html`${c.w}–${c.l}`, c.w + c.l ? 'побед ' + pct(c.w / (c.w + c.l)) : '')}${fact('Место команды', place, `в турнире ${s.w}–${s.l}`)}${fact('Шанс на топ-3', pct(sim.top3), `на первое место ${pct(sim.top1)}`)}</dl></section>
       ${nightView(id, t)}
-      ${later.length > 0 && html`<section><h2>Дальше</h2>${later.map(x => { const o = x.a === t.id ? x.b : x.a; return html`<a class="line" href="#/match/${gid(x)}">${ava(capOf(T(o)))}<span class="who"><b>${tname(o)}</b><span>${when(x.t)}</span></span><span class="end n">${pct(C.winProb(db.S, t.id, o))}</span></a>` })}<p class="dim small" style="margin-top:12px">Справа твой шанс на победу.</p></section>`}${moneyView(id)}`
+      ${later.length > 0 && html`<section><h2>Дальше</h2>${later.map(x => { const o = x.a === t.id ? x.b : x.a; return html`<a class="line" href="#/match/${gid(x)}">${tmark(o)}<span class="who"><b>${tname(o)}</b><span>${when(x.t)}</span></span><span class="end n">${pct(C.winProb(db.S, t.id, o))}</span></a>` })}<p class="dim small" style="margin-top:12px">Справа твой шанс на победу.</p></section>`}${moneyView(id)}`
   },
   matches(q) {
     const mine = myTeam()?.id, view = q || '', all = db.cur.games.slice().sort(byTime)
@@ -154,7 +158,7 @@ const pages = {
     if (g.w && g.m && !d) setTimeout(() => fetchDraft(g.m).then(render).catch(() => { const x = $('#wait'); if (x) x.textContent = 'OpenDota пока не отдаёт этот матч. Попробуй позже.' }))
     if (g.w) return html`${duel(g, 'h1')}${d ? playedView(g, d, order) : html`<p class="dim" id="wait" style="margin-top:24px">${g.m ? 'Загружаю драфт из OpenDota…' : 'У игры нет номера матча: скорее всего, техническая победа.'}</p>`}`
     const inMatch = order[0] === mine
-    return html`${duel(g, 'h1')}${isLive(g) && html`<div class="under">${TWITCH}</div>`}
+    return html`${duel(g, 'h1')}<div class="under">${isLive(g) && TWITCH}${(inMatch ? [order[1]] : order).map(id => html`<a class="btn" href="#/wards/${id}">Варды ${tname(id)}</a>`)}</div>
       <section><h2>${inMatch ? 'Кого банить тебе' : 'Кого банить против ' + tname(order[1])}</h2>${bansView(T(order[1]))}</section>
       <section><h2>${inMatch ? 'Кого могут забанить вам' : 'Кого банить против ' + tname(order[0])}</h2>${bansView(T(order[0]))}</section>
       <section class="cols">${order.map(id => html`<div><h2 class="next">${tname(id)}</h2>${roster(T(id)).map(p => { const c = career(p.id); return playerRow(p, html`${c.w}–${c.l}`, num(p.r) + ' MMR' + (roles(p) ? ', ' + roles(p) : '')) })}</div>`)}</section><p class="dim small" style="margin-top:14px">Справа победы и поражения игрока во всех миксерах.</p>${accuracy}`
@@ -162,7 +166,7 @@ const pages = {
   table() {
     const mine = myTeam()?.id
     return html`<div class="head"><div><h1>Таблица</h1><p class="dim">${db.cur.name}, сыграно ${db.cur.games.filter(g => g.w).length} из ${db.cur.games.length}</p></div></div>
-      <table><thead><tr><th>Команда</th><th>Счёт</th><th>Топ-3</th><th>Первое место</th></tr></thead><tbody>${standings().map((t, i) => { const s = db.S.get(t.id), m = db.sim.get(t.id); return html`<tr class="${t.id === mine ? 'me' : ''}"><td><a class="cell" href="#/team/${t.id}"><span class="rank n">${i + 1}</span>${ava(capOf(t))}<b>${short(t.name)}</b></a></td><td class="n strong">${s.w}–${s.l}</td><td class="n">${pct(m.top3)}</td><td class="n">${pct(m.top1)}</td></tr>` })}</tbody></table>${accuracy}
+      <table><thead><tr><th>Команда</th><th>Счёт</th><th>Топ-3</th><th>Первое место</th></tr></thead><tbody>${standings().map((t, i) => { const s = db.S.get(t.id), m = db.sim.get(t.id); return html`<tr class="${t.id === mine ? 'me' : ''}"><td><a class="cell" href="#/team/${t.id}"><span class="rank n">${i + 1}</span>${tmark(t.id)}<b>${short(t.name)}</b></a></td><td class="n strong">${s.w}–${s.l}</td><td class="n">${pct(m.top3)}</td><td class="n">${pct(m.top1)}</td></tr>` })}</tbody></table>${accuracy}
       <details><summary>Последние замены</summary>${changes(db.changes.slice(0, 15))}</details>`
   },
   team(id) {
@@ -171,8 +175,9 @@ const pages = {
     const s = db.S.get(id), sim = db.sim.get(id), ds = C.teamDrafts(db.cur, db.drafts, id), g = nextGame(id), m = new Map()
     for (const x of ds) for (const [k, p, h] of x.d.pb) if (p && k === x.side) { const y = m.get(h) || {h, n: 0, w: 0}; y.n++; y.w += x.won; m.set(h, y) }
     const fav = [...m.values()].sort((a, b) => b.n - a.n || b.w - a.w).slice(0, 5), ch = db.changes.filter(c => c.team.id === id)
-    return html`<div class="head"><div class="row" style="gap:20px;flex-wrap:nowrap">${ava(capOf(t), 'big')}<div><h1>${tname(id)}</h1></div></div>${g && html`<a class="btn main" href="#/match/${gid(g)}">${isLive(g) ? 'Играют сейчас' : 'Следующий матч ' + when(g.t)}</a>`}</div>
+    return html`<div class="head"><div class="row" style="gap:20px;flex-wrap:nowrap">${tmark(id)}<div><h1>${tname(id)}</h1></div></div>${g && html`<a class="btn main" href="#/match/${gid(g)}">${isLive(g) ? 'Играют сейчас' : 'Следующий матч ' + when(g.t)}</a>`}</div>
       <dl class="facts">${fact('Место', standings().indexOf(t) + 1)}${fact('Счёт', html`${s.w}–${s.l}`)}${fact('Топ-3', pct(sim.top3))}${fact('Первое место', pct(sim.top1))}</dl>
+      <div class="under"><a class="btn" href="#/wards/${id}">Где они ставят варды</a></div>
       <section><h2>Кого банить против них</h2>${bansView(t)}</section>
       <section class="cols"><div><h2>Состав</h2>${roster(t).map(p => playerRow(p, null, (p.id === t.cap ? 'капитан' + (roles(p) ? ', ' : '') : '') + roles(p)))}</div><div><h2 class="next">Чаще всего берут</h2>${fav.length ? fav.map(x => html`<div class="line">${hero(x.h)}<span class="who"><b>${heroName(x.h)}</b><span>${plural(x.n, 'раз', 'раза', 'раз')}</span></span><span class="end n">${x.w}–${x.n - x.w}</span></div>`) : html`<p class="dim">Драфтов пока нет.</p>`}</div></section>
       <details><summary>Все матчи команды</summary>${bySlots(gamesOf(id))}</details>${ch.length > 0 && html`<details style="margin-top:0"><summary>Замены: ${ch.length}</summary>${changes(ch)}</details>`}`
@@ -208,7 +213,7 @@ const pages = {
     const r = db.red, cs = cutoffs(), last = cs[0], eta = v => db.price && v < db.price.v ? 'примерно ' + when(Date.now() + C.minutesTo(db.price.v, v, db.perMin) * 6e4) : 'цена уже ниже', cur = r || db.cur
     const by = r ? r.parts.slice().sort((a, b) => b.bid - a.bid || P(b.id).r - P(a.id).r) : [], main = by.filter(p => !C.isReserve(p)), res = by.filter(C.isReserve)
     const row = (x, i) => playerRow(P(x.id), i == null ? 'резерв' : usd(x.bid), num(P(x.id).r) + ' MMR' + (i == null ? '' : i < 24 ? ', капитан' : i < C.SLOTS ? '' : ', запасной'))
-    return html`<div class="head"><div><h1>Редукцион</h1><p class="dim">${r ? r.name + ', старт ' + new Date(r.startTime).toLocaleDateString('ru-RU', {day: 'numeric', month: 'long'}) : 'Сейчас набора нет'}</p></div>${tabs(NEXT, 'reduction')}</div>
+    return html`<div class="head"><div><h1>Редукцион</h1><p class="dim">${r ? r.name + ', старт ' + new Date(r.startTime).toLocaleDateString('ru-RU', {day: 'numeric', month: 'long'}) : 'Сейчас набора нет'}</p></div>${tabs(next(), 'reduction')}</div>
       ${r && db.price ? html`<p class="price n" id="price">${usd(db.price.v)}</p><p style="margin-top:14px">Столько стоит место сейчас. За сутки цена падает примерно на ${usd(db.perMin * 1440, 0)}.</p>` : html`<p class="dim">${r ? 'Mixer Cup сейчас не отдаёт цену.' : 'Набор на следующий турнир ещё не открыт.'}</p>`}
       ${last && html`<section class="cols"><div class="panel"><h3>Стать капитаном</h3><p class="n" style="font:34px/1.2 var(--big)">${usd(last.k, 0)}</p><p class="dim">Первые 24 купивших. ${r && db.price ? html`Такая цена будет ${eta(last.k)}.` : ''}</p></div><div class="panel next">
         <h3>Попасть в состав</h3><p class="n" style="font:34px/1.2 var(--big)">${usd(last.c, 0)}</p><p class="dim">Первые 120 купивших. ${r && db.price ? html`Такая цена будет ${eta(last.c)}.` : ''}</p></div></section><p class="dim small" style="margin-top:14px">Последние места ушли по этим ценам в «${last.t.name}». Кто купит позже, попадёт в запасные.</p>`}
@@ -217,10 +222,11 @@ const pages = {
       ${r && html`<section class="cols"><div><h2>Купили место: ${main.length} из 120</h2>${main.length ? main.map(row) : html`<p class="dim">Пока никто. Обычно покупают в последние дни, когда цена упадёт.</p>`}</div><div><h2 class="next">Резерв за $1: ${res.length}</h2><p class="dim small">Это регистрация по промокоду. В капитаны и в драфт с ней не попадают, но могут позвать на замену.</p>${res.map(x => row(x))}</div></section>`}`
   },
   draft(arg) {
+    if (!capsReady()) return html`<div class="head"><h1>Капитанов пока нет</h1>${tabs(next(), 'draft')}</div><p>Прогноз появится, когда места купят 24 капитана.</p>`
     const id = arg || me(), p = id && db.players.has(id) && P(id), mine = db.red?.parts.find(x => x.id === id), reserve = mine && C.isReserve(mine), auto = db.red && C.guessCaptains(db.red.parts).some(x => x.id === id), asCap = store.get('ascap') ?? auto
     const you = id === me(), pick = html`<section><label class="f" style="max-width:380px">${p ? 'Посмотреть другого' : 'Твой ник'}<input id="who" type="search" autocomplete="off" placeholder="Начни вводить ник"></label><div id="wholist" style="max-width:380px"></div></section>`
     const title = !p ? 'К кому ты попадёшь' : asCap ? (you ? 'Кого ты сможешь взять' : 'Кого возьмёт ' + nick(p)) : (you ? 'К кому ты попадёшь' : 'К кому попадёт ' + nick(p))
-    const head = html`<div class="head"><h1>${title}</h1>${tabs(NEXT, 'draft')}</div>`
+    const head = html`<div class="head"><h1>${title}</h1>${tabs(next(), 'draft')}</div>`
     if (!p) return html`${head}${pick}${DRAFT_NOTE}`
     const d = draftFor(id, asCap), pos = new Map(d.order.slice(0, 24).map((c, i) => [c.id, i + 1])), took = d.live && db.picks.find(e => e.user?.id === id)
     const intro = html`<div class="row" style="margin-bottom:18px"><button class="btn" data-cap="0" aria-pressed="${!asCap}">Как игрок</button><button class="btn" data-cap="1" aria-pressed="${!!asCap}">Как капитан</button></div>
@@ -235,9 +241,24 @@ const pages = {
     return html`${head}${intro}<dl class="facts">${fact('MMR', num(p.r), `${s.rank}-й по силе из ${d.pool.length}`)}${fact('Заберут', Math.round(s.turn) + '-м', 'примерно, из 96 пиков')}${fact('Круг', Math.min(4, Math.ceil((s.turn || 1) / 24)), 'из четырёх')}</dl>${cards}
       <section><h2>Самые вероятные капитаны</h2><table><thead><tr><th>Капитан</th><th class="opt">Выбирает</th><th>Увидит</th><th>Возьмёт</th></tr></thead><tbody>${s.by.slice(0, 8).map(b => html`<tr><td>${playerCell(P(b.id), num(P(b.id).r) + ' MMR' + (db.mates(b.id, id) ? ', уже играли вместе' : ''))}</td><td class="n opt">${pos.get(b.id)}-м</td><td class="n">${pct(b.seen)}</td><td class="n strong">${pct(b.p)}</td></tr>`)}</tbody></table></section>${DRAFT_NOTE}${pick}`
   },
+  wards(arg) {
+    const mine = myTeam(), g = mine && nextGame(mine.id), foe = g ? (g.a === mine.id ? g.b : g.a) : standings()[0].id, id = arg === 'all' || T(arg) ? arg : foe
+    const have = db.wards.get(id)
+    if (!have || Date.now() - have.at > 18e5) loadWards(id).then(() => { if (location.hash.startsWith('#/wards')) soft() })
+    setTimeout(drawWards)
+    const teams = db.cur.teams.slice().sort((a, b) => short(a.name).localeCompare(short(b.name), 'ru'))
+    return html`<div class="head"><div><h1>Варды</h1><p class="dim">Цифрами отмечены места, где вард стоит из игры в игру. Нажми на место, и увидишь, что с него видно.</p></div></div>
+      <div class="wctl"><select id="wteam" aria-label="Команда" data-id="${id}">${[['all', 'Все команды'], ...teams.map(t => [t.id, short(t.name) + (t.id === foe && g ? ', твой соперник' : t === mine ? ', твоя команда' : '')])].map(([v, n]) => html`<option value="${v}" ${v === id ? new Raw('selected') : ''}>${n}</option>`)}</select>
+        <div class="seg" role="group" aria-label="Вид варда"><button data-w="type:0">Обзорные</button><button data-w="type:1">Сентри</button></div>
+        <div class="seg" role="group" aria-label="Сторона"><button data-w="side:0">За Свет</button><button data-w="side:1">За Тьму</button></div></div>
+      <div class="wgrid"><div><div class="wmap" id="wmap"><img src="map.webp" alt="Карта Dota 2, патч 7.42" width="908" height="908"><canvas width="454" height="454" aria-hidden="true"></canvas><div id="wpins"></div></div>
+        <div class="wtime"><div class="seg wide" role="group" aria-label="Время игры">${WTIME.map(([a, b, n]) => html`<button data-w="time:${a}-${b}">${n}</button>`)}</div>
+          <div class="two"><input type="range" id="wfrom" min="0" max="60" aria-label="С какой минуты"><input type="range" id="wto" min="0" max="60" aria-label="По какую минуту"></div><p class="n" id="wlab"></p></div></div>
+        <div id="wlist"></div></div>`
+  },
   // Прогон прошлого драфта по журналу официального сайта.
   replay() {
-    const head = html`<div class="head"><div><h1>Прошлый драфт</h1><p class="dim">${db.cur.name}, как всё было на самом деле</p></div>${tabs(NEXT, 'replay')}</div>`
+    const head = html`<div class="head"><div><h1>Прошлый драфт</h1><p class="dim">${db.cur.name}, как всё было на самом деле</p></div>${tabs(next(), 'replay')}</div>`
     if (db.replay?.id !== db.cur.id) { loadReplay().then(render, () => { const x = $('#wait'); if (x) x.textContent = 'Mixer Cup не отдал журнал драфта. Попробуй позже.' }); return html`${head}<p class="dim" id="wait">Загружаю журнал…</p>` }
     const rows = replayRows(); if (!rows.length) return html`${head}<p class="dim">Журнала драфта для этого турнира нет.</p>`
     step = Math.min(step, rows.length - 1)
@@ -250,6 +271,38 @@ const pages = {
       <section><h2>Порядок капитанов</h2><p class="dim">Первым выбирал капитан с самым низким MMR, во втором круге очередь развернулась. MMR здесь нынешний, поэтому местами порядок чуть сбит.</p><table><thead><tr><th>Капитан</th><th>MMR</th><th class="l opt">Кого взял</th></tr></thead><tbody>${teams.map((t, i) => html`<tr><td><a class="cell" href="#/player/${t.cap.id}"><span class="rank n">${i + 1}</span>${ava(t.cap)}<b>${nick(t.cap)}</b></a></td><td class="n strong">${num(t.cap.r)}</td><td class="l opt">${rows.filter(r => r.team.id === t.team.id).map(r => nick(r.pick)).join(', ')}</td></tr>`)}</tbody></table></section>
       <p class="dim small" style="margin-top:18px">Прогноз называл выбранного игрока первым в ${pct(hit(1))} пиков и держал его в первой тройке в ${pct(hit(3))}. Наугад из восьми было бы 13% и 38%.</p>`
   }
+}
+// ---------- карта вардов ----------
+const WTIME = [[0, 60, 'Вся игра'], [0, 5, '0–5'], [5, 10, '5–10'], [10, 20, '10–20'], [20, 30, '20–30'], [30, 60, '30+']]
+const wv = {type: 0, side: 0, from: 0, to: 60, sel: null, past: true}
+const mmss = s => (s < 0 ? '−' : '') + Math.floor(Math.abs(s) / 60) + ':' + String(Math.round(Math.abs(s)) % 60).padStart(2, '0')
+const habit = s => s.hot >= Math.max(s.n >= 5 ? 3 : 2, s.n * 0.35)
+const span = s => s.t1 <= 0 ? 'до выхода крипов' : s.t0 <= 0 ? 'с начала до ' + mmss(s.t1) : s.t1 - s.t0 < 20 ? 'около ' + mmss(s.t0) : mmss(s.t0) + '–' + mmss(s.t1)
+let heatRamp = null
+function drawWards() {
+  const sel = $('#wteam'), box = $('#wlist'); if (!sel || !box) return
+  const id = sel.dataset.id, data = db.wards.get(id), all = data?.games || [], cur = all.filter(g => g.c), games = wv.past ? all : cur, old = all.length - cur.length
+  app.querySelectorAll('[data-w]').forEach(b => { const [k, v] = b.dataset.w.split(':'); b.setAttribute('aria-pressed', k === 'time' ? v === wv.from + '-' + wv.to : String(wv[k]) === v) })
+  $('#wfrom').value = wv.from; $('#wto').value = wv.to; $('.two').style.cssText = `--a:${wv.from / 60};--b:${wv.to / 60}`
+  $('#wlab').textContent = wv.to >= 60 ? (wv.from ? `С ${wv.from}-й минуты и до конца` : 'Вся игра') : `С ${wv.from}-й по ${wv.to}-ю минуту`
+  const r = C.wardSpots(games, {type: wv.type, side: wv.side, from: wv.from ? wv.from * 60 : -200, to: wv.to >= 60 ? 1e6 : wv.to * 60}), side = wv.side ? 'Тьму' : 'Свет'
+  if (wv.sel >= r.spots.length) wv.sel = null
+  heat($('#wmap canvas'), r)
+  $('#wpins').innerHTML = html`${r.spots.map((s, i) => { const [x, y] = C.wardXY(s.x, s.y); return html`${wv.sel === i && html`<i class="see" style="left:${x * 100}%;top:${y * 100}%;width:${(wv.type ? 2000 : 3200) / 167.98}%"></i>`}<button class="pin ${wv.sel === i ? 'on' : ''} ${wv.sel != null && wv.sel !== i ? 'off' : ''}" data-pin="${i}" style="left:${x * 100}%;top:${y * 100}%" aria-label="Место ${i + 1}, ${s.n} из ${s.of} игр">${i + 1}</button>` })}`.s
+  const who = s => s.by != null && data.who[s.by] ? P(data.who[s.by]) : null
+  box.innerHTML = (!data ? html`<p class="dim">Загружаю варды…</p>` : html`<h2>${wv.type ? 'Сентри' : 'Обзорные'}: что повторяется</h2><p class="dim">${plural(r.games, 'игра', 'игры', 'игр')} за ${side}.${r.games && r.games < 5 ? ' Игр мало, выводы осторожные.' : ''}</p>
+    ${r.spots.map((s, i) => html`<button class="spot" data-pin="${i}" aria-pressed="${wv.sel === i}"><span class="no">${i + 1}</span><span class="who"><b>${habit(s) ? span(s) : 'в разное время'}</b><span>${habit(s) ? `в это время ${plural(s.hot, 'игра', 'игры', 'игр')}, стоит примерно до ${mmss(s.end)}` : `чаще между ${mmss(Math.max(0, s.q[0]))} и ${mmss(Math.max(0, s.q[1]))}`}${who(s) ? '. Чаще ставит ' + nick(who(s)) : ''}</span></span><span class="end n">${s.n} из ${s.of}<small>игр</small></span></button>`)}
+    ${!r.spots.length && html`<p>${r.games ? 'В это время варды не повторяются. На карте видно, где ставили чаще.' : 'Игр за эту сторону на новой карте ещё нет. Посмотри другую сторону.'}</p>`}
+    ${old > 0 && html`<label class="chk"><input type="checkbox" id="wpast" ${wv.past ? new Raw('checked') : ''}> Учитывать прошлые игры этих игроков</label><p class="dim small">Команда новая, а привычки у игроков старые. Берём только игры на нынешней карте, с 19 ноября.</p>`}`).s
+}
+function heat(cv, r) {
+  const W = cv.width, x = cv.getContext('2d', {willReadFrequently: true}); x.clearRect(0, 0, W, W); if (!r.points.length) return
+  const a = Math.min(0.5, 1.6 / Math.max(3, r.games))
+  for (const p of r.points) { const [u, v] = C.wardXY(p.x, p.y), g = x.createRadialGradient(u * W, v * W, 0, u * W, v * W, 17); g.addColorStop(0, `rgba(0,0,0,${a})`); g.addColorStop(1, 'rgba(0,0,0,0)'); x.fillStyle = g; x.fillRect(u * W - 17, v * W - 17, 34, 34) }
+  if (!heatRamp) { const c = Object.assign(document.createElement('canvas'), {width: 256, height: 1}).getContext('2d'), g = c.createLinearGradient(0, 0, 256, 0); [[0, '#ffe14d'], [.45, '#ffb01f'], [.75, '#ff5a2b'], [1, '#d0103a']].forEach(([s, k]) => g.addColorStop(s, k)); c.fillStyle = g; c.fillRect(0, 0, 256, 1); heatRamp = c.getImageData(0, 0, 256, 1).data }
+  const d = x.getImageData(0, 0, W, W); let top = 1; for (let i = 3; i < d.data.length; i += 4) if (d.data[i] > top) top = d.data[i]
+  for (let i = 0; i < d.data.length; i += 4) { const k = d.data[i + 3] / top; if (!k) continue; const c = Math.min(255, k * 255 | 0) * 4; d.data[i] = heatRamp[c]; d.data[i + 1] = heatRamp[c + 1]; d.data[i + 2] = heatRamp[c + 2]; d.data[i + 3] = Math.min(225, 60 + k * 230) * Math.min(1, k * 7) }
+  x.putImageData(d, 0, 0)
 }
 let pshow = 100, pfind = ''
 let step = 0, playing = null, replayKey = '', replayVal = []
@@ -276,9 +329,10 @@ function playerHead(p, self) {
   return html`<div class="head" style="margin-bottom:0"><div class="row" style="gap:22px;flex-wrap:nowrap">${ava(p, 'big')}<div><h1>${nick(p)}</h1><p class="dim">${num(p.r)} MMR${roles(p) ? ', ' + roles(p) : ''}${t ? html`, <a href="#/team/${t.id}">${tname(t.id)}</a>` : ''}</p></div></div><div class="row">${!self && p.id !== me() && html`<button class="btn main" data-me="${p.id}">Это я</button>`}<button class="btn" data-act="card" data-id="${p.id}">Скачать карточку</button>${p.acc && html`<a class="btn" href="https://www.dotabuff.com/players/${p.acc}" target="_blank" rel="noopener">Dotabuff</a>`}</div></div>`
 }
 function playerBody(p) {
-  const ms = C.mates(db.tours, p.id), games = x => x[0] + x[1], best = ms.filter(x => games(x.with) >= 8).sort((a, b) => rate(b.with) - rate(a.with)).slice(0, 5), vs = me() && me() !== p.id && ms.find(x => x.id === me()), {hist} = career(p.id)
+  if (!db.hist) loadHist().then(() => { if (/^#\/(player|$)|^$/.test(location.hash)) soft() }, () => {})
+  const ms = db.hist ? C.mates(db.tours, p.id) : [], games = x => x[0] + x[1], best = ms.filter(x => games(x.with) >= 8).sort((a, b) => rate(b.with) - rate(a.with)).slice(0, 5), vs = me() && me() !== p.id && ms.find(x => x.id === me()), {hist} = career(p.id)
   return html`${vs && html`<p style="margin-top:28px">Вы с ним: ${games(vs.with) > 0 ? `вместе ${vs.with[0]}–${vs.with[1]}` : 'вместе не играли'}${games(vs.vs) > 0 ? `, друг против друга ты выиграл ${vs.vs[1]} из ${games(vs.vs)}` : ''}.</p>`}
-    <section class="cols"><div><h2>Герои</h2>${heroesView(p, null, 8)}</div><div><h2 class="next">Лучшие напарники</h2>${best.length ? best.map(x => playerRow(P(x.id), html`${x.with[0]}–${x.with[1]}`)) : html`<p class="dim">Нужно хотя бы 8 игр в одной команде.</p>`}</div></section>
+    <section class="cols"><div><h2>Герои</h2>${heroesView(p, null, 8)}</div><div><h2 class="next">Лучшие напарники</h2>${best.length ? best.map(x => playerRow(P(x.id), html`${x.with[0]}–${x.with[1]}`)) : html`<p class="dim">${db.hist ? 'Нужно хотя бы 8 игр в одной команде.' : 'Загружаю…'}</p>`}</div></section>
     ${moneyView(p.id)}<section><h2>Турниры</h2>${hist.length ? html`<table><thead><tr><th>Турнир</th><th>Игры</th><th class="opt">Матчи</th><th class="opt">Призовые</th><th class="opt">Ночные</th><th>Всего</th><th class="opt">Ставка</th></tr></thead><tbody>${hist.map(x => html`<tr><td>${x.t.name}</td><td class="n">${x.p.w}–${x.p.l}</td><td class="n opt">${usd(x.$.games, 0)}</td><td class="n opt">${x.$.prize ? usd(x.$.prize, 0) : '0'}</td><td class="n opt">${C.nightRule(x.t) ? (x.$.night ? usd(x.$.night, 0) : '0') : 'нет данных'}</td><td class="n strong">${usd(x.$.total, 0)}</td><td class="n opt dim">${x.p.st === 'REFUNDED' ? 'возвращена' : usd(x.p.bid)}</td></tr>`)}</tbody></table>` : html`<p class="dim">Ещё не играл в миксерах.</p>`}</section>`
 }
 // ---------- драфт капитанов ----------
@@ -348,9 +402,9 @@ function search(q, onlyPlayers) {
   const hit = s => (s || '').toLowerCase().includes(q), pl = [...db.players.values()].filter(p => hit(p.n) || hit(p.pro))
   pl.sort((a, b) => db.teamOf.has(b.id) - db.teamOf.has(a.id) || nick(b).toLowerCase().startsWith(q) - nick(a).toLowerCase().startsWith(q) || b.r - a.r)
   if (onlyPlayers) return [...new Set([...pl.filter(p => db.teamOf.has(p.id)), ...db.cur.teams.filter(t => hit(t.name)).flatMap(t => t.players.map(P)), ...pl])].slice(0, 7)
-  return [...db.cur.teams.filter(t => hit(t.name)).slice(0, 3).map(t => ({href: '#/team/' + t.id, p: capOf(t), a: tname(t.id), b: 'команда'})), ...pl.slice(0, 7).map(p => ({href: '#/player/' + p.id, p, a: nick(p), b: db.teamOf.has(p.id) ? tname(db.teamOf.get(p.id).id) : num(p.r) + ' MMR'}))]
+  return [...db.cur.teams.filter(t => hit(t.name)).slice(0, 3).map(t => ({href: '#/team/' + t.id, t: t.id, a: tname(t.id), b: 'команда'})), ...pl.slice(0, 7).map(p => ({href: '#/player/' + p.id, p, a: nick(p), b: db.teamOf.has(p.id) ? tname(db.teamOf.get(p.id).id) : num(p.r) + ' MMR'}))]
 }
-$('#find').oninput = e => { const r = search(e.target.value), box = $('#found'); box.hidden = !e.target.value.trim(); box.innerHTML = r.length ? html`${r.map(x => html`<a class="hit" href="${x.href}">${ava(x.p, 'sm')}<span>${x.a}</span><span class="dim small">${x.b}</span></a>`)}`.s : 'Никого не нашли' }
+$('#find').oninput = e => { const r = search(e.target.value), box = $('#found'); box.hidden = !e.target.value.trim(); box.innerHTML = r.length ? html`${r.map(x => html`<a class="hit" href="${x.href}">${x.t ? tmark(x.t) : ava(x.p, 'sm')}<span>${x.a}</span><span class="dim small">${x.b}</span></a>`)}`.s : 'Никого не нашли' }
 $('#find').onkeydown = e => { if (e.key === 'Enter') $('#found a')?.click(); if (e.key === 'Escape') { e.target.value = ''; $('#found').hidden = true } }
 const where = p => db.teamOf.has(p.id) ? tname(db.teamOf.get(p.id).id) : num(p.r) + ' MMR'
 app.addEventListener('input', e => {
@@ -364,15 +418,18 @@ app.addEventListener('input', e => {
     $('#more').innerHTML = html`${out.map(p => html`<button class="hit" data-me="${p.id}">${ava(p, 'sm')}<span>${nick(p)}</span><span class="dim small">${where(p)}</span></button>`)}${s && !n && !out.length && html`<p class="dim">Такого ника нет. Проверь, как он написан на Mixer Cup.</p>`}`.s
   } else if (e.target.id === 'step') { step = +q; render(); $('#step').focus() }
   else if (e.target.id === 'pfind') { pfind = q; pshow = 100; render(); const x = $('#pfind'); x.focus(); x.setSelectionRange(q.length, q.length) }
+  else if (e.target.id === 'wfrom' || e.target.id === 'wto') { const f = +$('#wfrom').value, t = +$('#wto').value; if (e.target.id === 'wfrom') { wv.from = Math.min(f, 59); wv.to = Math.max(t, wv.from + 1) } else { wv.to = Math.max(t, 1); wv.from = Math.min(f, wv.to - 1) } wv.sel = null; drawWards() }
   else calc()
 })
 app.addEventListener('keydown', e => { if (e.target.id === 'iam' && e.key === 'Enter') ($('.wall button:not(.off)') || $('#more button'))?.click() })
-app.addEventListener('change', calc)
+app.addEventListener('change', e => { if (e.target.id === 'wteam') { wv.sel = null; location.hash = '#/wards/' + e.target.value } else if (e.target.id === 'wpast') { wv.past = e.target.checked; wv.sel = null; drawWards() } else calc() })
 app.addEventListener('error', e => { if (e.target.matches?.('.ava img')) e.target.remove() }, true)
 document.addEventListener('click', e => {
   if (!e.target.closest('.find') || e.target.closest('#found a')) { $('#found').hidden = true; if (e.target.closest('#found a')) $('#find').value = '' }
   const b = e.target.closest('button'); if (!b) return
   if (b.dataset.me) { store.set('me', b.dataset.me); location.hash = '#/'; render(); scrollTo(0, 0) }
+  if (b.dataset.pin) { wv.sel = wv.sel === +b.dataset.pin ? null : +b.dataset.pin; drawWards(); $(`.spot[data-pin="${b.dataset.pin}"]`)?.focus({preventScroll: true}) }
+  if (b.dataset.w) { const [k, v] = b.dataset.w.split(':'); if (k === 'time') [wv.from, wv.to] = v.split('-').map(Number); else wv[k] = +v; wv.sel = null; drawWards() }
   if (b.dataset.cap) { store.set('ascap', b.dataset.cap === '1'); render() }
   if (b.dataset.sort) { store.set('psort2', b.dataset.sort); render() }
   if (b.dataset.hsort) { store.set('hsort', b.dataset.hsort); render() }

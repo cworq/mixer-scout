@@ -4,7 +4,7 @@
 
 - `public/`: сам сайт. `js/core.js` модель и расчёты, `js/data.js` загрузка, `js/app.js` страницы.
 - Живые данные браузер берёт из `https://api.mixer-cup.gg` (GraphQL, без логина), драфты новых игр из OpenDota.
-- `public/data/`: снимок для сайта. `store/`: накопленные турниры, матчи и ход редукциона.
+- `public/data/`: снимок для сайта (`hist.json` игры прошлых турниров, `wards/` варды по командам). `store/`: накопленные турниры, матчи и ход редукциона.
 - `.github/workflows/update.yml` раз в 30 минут запускает сборщик в облаке и сохраняет новое, после чего Vercel сам выкладывает сайт.
 - Супермиксеры: `prod-pari-api.cyberoracle.io` и `prod-winline-api.cyberoracle.io`, игроки сводятся по Steam.
 

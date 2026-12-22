@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {compactMatch, steamIdOf, packBase, setLineups, fixParts} from '../public/js/core.js'
+import {compactMatch, steamIdOf, packBase, packHist, buildElo, wardsOf, teamWards, NEW_MAP, setLineups, fixParts} from '../public/js/core.js'
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const storeDir = path.join(root, 'store'), out = path.join(root, 'public/data')
 fs.mkdirSync(storeDir, {recursive: true}); fs.mkdirSync(out, {recursive: true})
@@ -84,9 +84,16 @@ function publish() {
   for (const k of [false, true]) for (const t of full) if (!!t.kind === k) for (const p of t.parts) { const x = players[p.id] ??= {n: p.n, pro: p.pro, r: p.r, lb: p.lb, acc: p.acc, win: p.win, lose: p.lose, roles: p.roles}; x.acc ||= p.acc }
   for (const t of full) fixParts(t)
   // Если кроме времени ничего не изменилось, файл не трогаем: незачем зря выкладывать сайт заново.
-  const base = {...packBase(full, players), excl: cur.id}, was = read(O('base.json'))
+  const base = {...packBase(full, players, cur.id, buildElo(full.filter(t => t !== cur)).elo), excl: cur.id}, was = read(O('base.json'))
   if (JSON.stringify({...base, at: 0}) !== JSON.stringify({...was, at: 0})) save(O('base.json'), base)
-  save(O(`drafts-${cur.id}.json`), [...matches.get(cur.id).values()])
+  save(O('hist.json'), packHist(full, players, cur.id))
+  save(O(`drafts-${cur.id}.json`), [...matches.get(cur.id).values()].map(({w, ...m}) => m))
+  // Варды: по файлу на команду, чтобы страница открывалась быстро.
+  const wd = O('wards'), seen = [...matches.values()].flatMap(l => [...l.values()]).filter(m => m.w && m.t > NEW_MAP), names = new Set(['all.json'])
+  fs.mkdirSync(wd, {recursive: true})
+  for (const t of cur.teams) { names.add(t.id + '.json'); save(path.join(wd, t.id + '.json'), teamWards(cur, seen, t, i => players[i]?.acc)) }
+  save(path.join(wd, 'all.json'), {who: [], games: seen.filter(m => matches.get(cur.id).has(m.id)).flatMap(m => [0, 1].map(s => ({s, c: 1, d: m.d, w: m.w.filter(x => m.p[x[0]].s === s).map(([, ...x]) => [...x, null])})))})
+  for (const f of fs.readdirSync(wd)) if (!names.has(f)) fs.unlinkSync(path.join(wd, f))
   for (const f of fs.readdirSync(out)) if (/^drafts-/.test(f) && f !== `drafts-${cur.id}.json`) fs.unlinkSync(O(f))
   // Герои каждого игрока по всем турнирам, кроме текущего (его сайт считает вживую).
   const agg = {}, fresh = Date.now() / 1000 - 90 * 86400
@@ -100,7 +107,9 @@ function publish() {
 }
 publish()
 const order = [cur, ...full.filter(t => t.kind), ...full.filter(t => !t.kind && t !== cur)]
-const all = order.flatMap(t => t.games.filter(g => g.m && g.s === 'COMPLETE' && (matches.get(t.id).get(String(g.m))?.p.length || 0) < 10).map(g => ({t: t.id, m: g.m, tries: 0})))
+// Варды появляются после разбора повтора, поэтому свежие матчи без них спрашиваем ещё раз.
+const needWards = m => m.t > NEW_MAP && (m.w === undefined || (m.w === null && m.t > Date.now() / 1000 - 2 * 86400))
+const all = order.flatMap(t => t.games.filter(g => g.m && g.s === 'COMPLETE' && ((matches.get(t.id).get(String(g.m))?.p.length || 0) < 10 || needWards(matches.get(t.id).get(String(g.m))))).map(g => ({t: t.id, m: g.m, tries: 0})))
 const skip = read(S('skip.json'), {}), queue = all.filter(j => (skip[j.m] || 0) < 5).slice(0, LIMIT)
 console.log('Не хватает матчей:', all.length, 'в этом запуске:', queue.length)
 // Одна общая очередь: 50 запросов в минуту при лимите 60. На 429 ждём новую минуту и возвращаем матч в очередь.
@@ -118,7 +127,7 @@ async function worker() {
         queue.unshift(job); slot = Math.max(slot, Date.now() + 61000 - Date.now() % 60000); continue
       }
       if (!r.ok) throw Object.assign(Error('ответ ' + r.status), {gone: r.status === 404})
-      const c = compactMatch(await r.json()); // Без списка банов прошлый матч всё равно годится: герои и счёт игроков в нём есть.
+      const j = await r.json(), c = compactMatch(j); if (c) c.w = wardsOf(j); // Без списка банов прошлый матч всё равно годится: герои и счёт игроков в нём есть.
       if (!c || !c.p.every(p => p.h) || (job.t === cur.id && !c.pb.length)) throw Object.assign(Error('пустой матч'), {gone: true})
       matches.get(job.t).set(c.id, c); dirty.add(job.t); ok++
       if (ok % 50 === 0) { console.log(ok, 'готово, осталось', queue.length); flush() }

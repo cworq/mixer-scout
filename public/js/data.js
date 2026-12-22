@@ -1,6 +1,6 @@
-import {fixParts, setLineups, unpackBase, compactMatch, steamIdOf, buildElo, strengths, simulate, cutoff, SLOTS} from './core.js'
+import {addHist, fixParts, setLineups, unpackBase, compactMatch, steamIdOf, buildElo, strengths, simulate, cutoff, SLOTS} from './core.js'
 const TF = 'id name status applicationTime seedTime startTime endTime maxBid winPrize losePrize team1Prize team2Prize team3Prize gamesCompleted gamesTotal'
-export const db = {players: new Map(), tours: [], cur: null, red: null, drafts: new Map(), draftsOf: new Map(), heroes: {}, avatars: new Map(), changes: [], order: new Map(), price: null, perMin: 0.009, liveAt: 0, error: '', past: {}, log: null, picks: [], choices: [], sig: '', byPlayer: new Map()}
+export const db = {players: new Map(), tours: [], cur: null, red: null, drafts: new Map(), draftsOf: new Map(), heroes: {}, avatars: new Map(), changes: [], order: new Map(), price: null, perMin: 0.009, liveAt: 0, error: '', past: {}, log: null, picks: [], choices: [], sig: '', byPlayer: new Map(), wards: new Map(), hist: false}
 export const store = {get(k) { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }}
 export async function gql(query) {
   const r = await fetch('https://api.mixer-cup.gg', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({query}), signal: AbortSignal.timeout(25000)})
@@ -10,7 +10,7 @@ const file = async f => { const r = await fetch('data/' + f); if (!r.ok) throw E
 
 export async function loadBase() {
   const [base, heroes] = await Promise.all([file('base.json').then(unpackBase), file('heroes.json')])
-  Object.assign(db, {players: base.players, tours: base.tours, heroes, baseAt: base.at})
+  Object.assign(db, {players: base.players, tours: base.tours, heroes, baseAt: base.at, baseElo: base.elo, ids: base.ids})
   db.excl = base.excl; db.cur = db.tours.find(t => t.status === 'ACTIVE') || db.tours.find(t => !t.kind && t.teams.length)
   db.red = db.tours.find(t => ['REDUCTION', 'SEED'].includes(t.status)) || null
   recompute()
@@ -22,6 +22,10 @@ export async function loadDrafts() {
   db.past = past; db.log = log
   for (const g of db.cur.games) if (g.m && !db.drafts.has(String(g.m))) { const d = store.get('d:' + g.m); if (d) db.drafts.set(d.id, d) }
 }
+// Игры прошлых турниров: только для страницы игрока, грузим по запросу.
+let histJob = null
+export const loadHist = () => histJob ??= file('hist.json').then(h => { addHist(db.tours, h, db.ids); db.hist = true }, e => { histJob = null; throw e })
+export const loadWards = id => file(`wards/${id}.json`).then(x => { db.wards.set(id, {...x, at: Date.now()}) }, () => { db.wards.set(id, {who: [], games: [], at: Date.now()}) })
 export async function fetchDraft(m) {
   if (db.drafts.has(String(m))) return db.drafts.get(String(m))
   const r = await fetch('https://api.opendota.com/api/matches/' + m, {signal: AbortSignal.timeout(25000)})
@@ -41,8 +45,7 @@ export function recompute() {
   if (db.cur) fixParts(db.cur)
   const by = new Map(); for (const t of db.tours) for (const p of t.parts) if (p.w + p.l > 0 || p.earn > 0) { if (!by.has(p.id)) by.set(p.id, []); by.get(p.id).push({t, p}) }
   db.byPlayer = by
-  const {elo, count} = buildElo(db.tours)
-  db.elo = elo; db.count = count
+  const {elo} = buildElo(db.cur ? [db.cur] : [], db.baseElo)
   if (db.cur) { db.S = strengths(db.cur, db.players, elo); db.sim = simulate(db.cur, db.S); db.teamOf = new Map(db.cur.teams.flatMap(t => t.players.map(p => [p, t]))) }
 }
 // Ссылки на аватары временные и каждый раз новые. Держим первую 12 часов, чтобы картинки не мигали.

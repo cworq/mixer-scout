@@ -1,7 +1,8 @@
 // Точность прогноза матчей: коэффициенты учим на прошлых турнирах, проверяем на следующих.
 import fs from 'node:fs'
 import * as C from '../public/js/core.js'
-const {players, tours} = C.unpackBase(JSON.parse(fs.readFileSync(new URL('../public/data/base.json', import.meta.url))))
+const read = f => JSON.parse(fs.readFileSync(new URL('../public/data/' + f, import.meta.url))), {players, tours, ids} = C.unpackBase(read('base.json'))
+C.addHist(tours, read('hist.json'), ids)
 const at = t => Date.parse(t.startTime), main = tours.filter(t => !t.kind && t.teams.length === 24).sort((a, b) => at(a) - at(b))
 function rows(useSuper) {
   const elo = new Map(), res = [], T = new Map(tours.map(t => [t.id, new Map(t.teams.map(x => [x.id, x.players]))])), rec = new Map()
