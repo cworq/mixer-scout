@@ -24,7 +24,7 @@ export function packBase(full, players) {
       return {...t,
         teams: teams.map(x => [x.id, x.name, pi.get(x.cap) ?? -1, x.place, x.players.map(p => pi.get(p) ?? -1)]),
         games: games.map(g => [g.m, g.s, g.w, g.t, g.wo ? 1 : 0, ti.get(g.a), ti.get(g.b), ...(g.la ? [g.la.map(p => pi.get(p)), g.lb.map(p => pi.get(p))] : [])]),
-        parts: parts.map(p => [pi.get(p.id), p.st, p.bid, p.q, p.cap ? 1 : 0, p.w, p.l, p.earn, p.team ? ti.get(p.team) ?? -1 : -1])}
+        parts: parts.map(p => [pi.get(p.id), p.st, p.bid, p.q, p.cap ? 1 : 0, p.w, p.l, p.earn, p.team ? ti.get(p.team) ?? -1 : -1, p.nb || 0])}
     })}
 }
 export function unpackBase(b) {
@@ -33,7 +33,7 @@ export function unpackBase(b) {
   const tours = b.tours.map(t => ({...t,
     teams: t.teams.map(x => ({id: x[0], name: x[1], cap: ids[x[2]], place: x[3], players: x[4].map(i => ids[i]).filter(Boolean)})),
     games: t.games.map(g => ({m: g[0], s: g[1], w: g[2], t: g[3], wo: !!g[4], a: t.teams[g[5]]?.[0], b: t.teams[g[6]]?.[0], ...(g[7] && {la: g[7].map(i => ids[i]), lb: g[8].map(i => ids[i])})})).filter(g => g.a && g.b),
-    parts: t.parts.map(p => ({id: ids[p[0]], st: p[1], bid: p[2], q: p[3], cap: !!p[4], w: p[5], l: p[6], earn: p[7], team: t.teams[p[8]]?.[0] || null}))}))
+    parts: t.parts.map(p => ({id: ids[p[0]], st: p[1], bid: p[2], q: p[3], cap: !!p[4], w: p[5], l: p[6], earn: p[7], team: t.teams[p[8]]?.[0] || null, nb: p[9] || 0}))}))
   return {at: b.at, excl: b.excl, players, tours}
 }
 
@@ -93,6 +93,42 @@ export function simulate(tour, S, runs = 4000, rnd = Math.random) {
     for (let i = 0; i < n; i++) wins[i] += w[i]
   }
   return new Map(ids.map((id, i) => [id, {top1: top1[i] / runs, top3: top3[i] / runs, wins: wins[i] / runs}]))
+}
+
+// ---------- заработок ----------
+// Ночные: серия матчей подряд, начатых с 00:00 до 07:00 по Москве. Пропуск ночного матча своей команды обнуляет
+// серию, но уже набранное остаётся. Суммы из канала PARI MIXER CUP: в первом сезоне ступени складывались,
+// с мая 2026 платят за лучшую серию. Для супермиксеров ночные не объявляли.
+export function nightRule(t) {
+  if (t.kind || !(Number(t.id) >= 21)) return null
+  return Number(t.id) === 21 ? [[2, 15], [4, 35], [6, 60]] : [[2, 5], [4, 15], [6, 30]]
+}
+export const isNight = time => new Date(Date.parse(time) + 108e5).getUTCHours() < 7
+export const nightPay = (t, best) => (nightRule(t) || []).reduce((s, [n, usd]) => best >= n ? usd : s, 0)
+// Mixer Cup обнуляет победы и поражения тем, кто ушёл из команды. Считаем их по составам матчей,
+// оттуда же серия ночных. draft: функция «номер матча → состав», accOf: «id игрока → Steam».
+export function fixParts(t, draft, accOf) {
+  const row = new Map(), get = a => row.get(a) || (row.set(a, {w: 0, l: 0, run: 0, best: 0, team: null}), row.get(a))
+  for (const g of t.games.filter(g => g.w && !g.wo).sort((x, y) => Date.parse(x.t) - Date.parse(y.t))) {
+    const m = g.m && draft(String(g.m)); if (!m) continue
+    const aSide = (g.w === 1) === (m.rw === 1) ? 0 : 1, night = isNight(g.t), here = new Set()
+    for (const p of m.p) if (p.a) {
+      const x = get(p.a), team = p.s === aSide ? g.a : g.b; here.add(p.a)
+      x[(p.s === 0) === (m.rw === 1) ? 'w' : 'l']++; x.team = team
+      if (night) x.best = Math.max(x.best, ++x.run)
+    }
+    // Состав известен целиком, а игрока этой команды в нём нет: ночь он пропустил.
+    if (night && m.p.length === 10 && m.p.every(p => p.a)) for (const [a, x] of row) if (!here.has(a) && (x.team === g.a || x.team === g.b)) x.run = 0
+  }
+  for (const p of t.parts) { const x = row.get(accOf(p.id)); if (!x) continue; if (x.w + x.l >= p.w + p.l) { p.w = x.w; p.l = x.l } p.nb = x.best; p.run = x.run }
+  return t
+}
+// Из чего сложился заработок игрока за турнир. earn с сайта уже включает призовые за топ-3.
+export function money(t, p) {
+  const games = p.w * (Number(t.winPrize) || 10) + p.l * (Number(t.losePrize) || 5), night = nightPay(t, p.nb || 0)
+  // Приз делят те, кто закончил турнир в команде из топ-3. Сверяем с остатком: доплата должна в него поместиться.
+  const place = t.teams.find(x => x.id === p.team)?.place, full = Number([t.team1Prize, t.team2Prize, t.team3Prize][place - 1]) / 5 || 0, prize = full && p.earn - games >= full - 0.01 ? full : 0
+  return {games: p.earn - prize, prize, night, total: p.earn + night, bid: p.st === 'REFUNDED' ? 0 : p.bid}
 }
 
 // ---------- драфты ----------

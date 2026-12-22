@@ -1,6 +1,6 @@
-import {unpackBase, compactMatch, steamIdOf, buildElo, strengths, simulate, cutoff, SLOTS} from './core.js'
+import {fixParts, unpackBase, compactMatch, steamIdOf, buildElo, strengths, simulate, cutoff, SLOTS} from './core.js'
 const TF = 'id name status applicationTime seedTime startTime endTime maxBid winPrize losePrize team1Prize team2Prize team3Prize gamesCompleted gamesTotal'
-export const db = {players: new Map(), tours: [], cur: null, red: null, drafts: new Map(), draftsOf: new Map(), heroes: {}, avatars: new Map(), changes: [], order: new Map(), price: null, perMin: 0.009, liveAt: 0, error: '', past: {}, log: null, picks: [], choices: [], sig: ''}
+export const db = {players: new Map(), tours: [], cur: null, red: null, drafts: new Map(), draftsOf: new Map(), heroes: {}, avatars: new Map(), changes: [], order: new Map(), price: null, perMin: 0.009, liveAt: 0, error: '', past: {}, log: null, picks: [], choices: [], sig: '', byPlayer: new Map()}
 export const store = {get(k) { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }}
 export async function gql(query) {
   const r = await fetch('https://api.mixer-cup.gg', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({query}), signal: AbortSignal.timeout(25000)})
@@ -38,6 +38,9 @@ export async function topUpDrafts() {
   return n
 }
 export function recompute() {
+  if (db.cur) { const acc = i => db.players.get(i)?.acc; fixParts(db.cur, m => db.drafts.get(m), acc) }
+  const by = new Map(); for (const t of db.tours) for (const p of t.parts) if (p.w + p.l > 0 || p.earn > 0) { if (!by.has(p.id)) by.set(p.id, []); by.get(p.id).push({t, p}) }
+  db.byPlayer = by
   const {elo, count} = buildElo(db.tours)
   db.elo = elo; db.count = count
   if (db.cur) { db.S = strengths(db.cur, db.players, elo); db.sim = simulate(db.cur, db.S); db.teamOf = new Map(db.cur.teams.flatMap(t => t.players.map(p => [p, t]))) }

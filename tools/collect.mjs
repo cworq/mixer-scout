@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {compactMatch, steamIdOf, packBase} from '../public/js/core.js'
+import {compactMatch, steamIdOf, packBase, fixParts} from '../public/js/core.js'
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const storeDir = path.join(root, 'store'), out = path.join(root, 'public/data')
 fs.mkdirSync(storeDir, {recursive: true}); fs.mkdirSync(out, {recursive: true})
@@ -78,6 +78,7 @@ function publish() {
     const side = (g.w === 1) === (m.rw === 1) ? 0 : 1, five = s => m.p.filter(p => p.s === s).map(p => idOf.get(p.a)).filter(Boolean)
     g.la = five(side); g.lb = five(1 - side)
   }
+  for (const t of full) fixParts(t, m => matches.get(t.id).get(m), i => players[i]?.acc)
   // Если кроме времени ничего не изменилось, файл не трогаем: незачем зря выкладывать сайт заново.
   const base = {...packBase(full, players), excl: cur.id}, was = read(O('base.json'))
   if (JSON.stringify({...base, at: 0}) !== JSON.stringify({...was, at: 0})) save(O('base.json'), base)
@@ -95,7 +96,7 @@ function publish() {
 }
 publish()
 const order = [cur, ...full.filter(t => t.kind), ...full.filter(t => !t.kind && t !== cur)]
-const all = order.flatMap(t => t.games.filter(g => g.m && g.s === 'COMPLETE' && !matches.get(t.id).has(String(g.m))).map(g => ({t: t.id, m: g.m, tries: 0})))
+const all = order.flatMap(t => t.games.filter(g => g.m && g.s === 'COMPLETE' && (matches.get(t.id).get(String(g.m))?.p.length || 0) < 10).map(g => ({t: t.id, m: g.m, tries: 0})))
 const skip = read(S('skip.json'), {}), queue = all.filter(j => (skip[j.m] || 0) < 5).slice(0, LIMIT)
 console.log('Не хватает матчей:', all.length, 'в этом запуске:', queue.length)
 // Одна общая очередь: 50 запросов в минуту при лимите 60. На 429 ждём новую минуту и возвращаем матч в очередь.
