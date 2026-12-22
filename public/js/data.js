@@ -1,4 +1,4 @@
-import {fixParts, unpackBase, compactMatch, steamIdOf, buildElo, strengths, simulate, cutoff, SLOTS} from './core.js'
+import {fixParts, setLineups, unpackBase, compactMatch, steamIdOf, buildElo, strengths, simulate, cutoff, SLOTS} from './core.js'
 const TF = 'id name status applicationTime seedTime startTime endTime maxBid winPrize losePrize team1Prize team2Prize team3Prize gamesCompleted gamesTotal'
 export const db = {players: new Map(), tours: [], cur: null, red: null, drafts: new Map(), draftsOf: new Map(), heroes: {}, avatars: new Map(), changes: [], order: new Map(), price: null, perMin: 0.009, liveAt: 0, error: '', past: {}, log: null, picks: [], choices: [], sig: '', byPlayer: new Map()}
 export const store = {get(k) { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }}
@@ -38,7 +38,7 @@ export async function topUpDrafts() {
   return n
 }
 export function recompute() {
-  if (db.cur) { const acc = i => db.players.get(i)?.acc; fixParts(db.cur, m => db.drafts.get(m), acc) }
+  if (db.cur) fixParts(db.cur)
   const by = new Map(); for (const t of db.tours) for (const p of t.parts) if (p.w + p.l > 0 || p.earn > 0) { if (!by.has(p.id)) by.set(p.id, []); by.get(p.id).push({t, p}) }
   db.byPlayer = by
   const {elo, count} = buildElo(db.tours)
@@ -55,20 +55,25 @@ export async function loadAvatars() {
 }
 const upsert = p => { const old = db.players.get(p.id) || {roles: []}; keepAvatar(p); db.players.set(p.id, {...old, id: p.id, n: p.nickname, pro: p.proName, r: p.rating, lb: p.leaderboardRank ?? old.lb, acc: old.acc || steamIdOf(p.steamAvatar), win: p.win ?? old.win, lose: p.lose ?? old.lose, roles: p.preferredRoles || old.roles || []}) }
 const place = t => { const i = db.tours.findIndex(x => x.id === t.id); if (i < 0) db.tours.unshift(t); else db.tours[i] = t }
-const gameRow = g => ({m: g.matchId, s: g.status, w: g.result === 'WIN1' ? 1 : g.result === 'WIN2' ? 2 : 0, t: g.startTime || g.plannedTime, wo: g.isWalkover, a: g.team1.id, b: g.team2.id})
-const GAMES = id => `games(first:1000 filters:{tournamentId:${id}}){items{matchId status result startTime plannedTime isWalkover team1{id} team2{id}}}`
+const gameRow = g => ({id: g.id, m: g.matchId, s: g.status, w: g.result === 'WIN1' ? 1 : g.result === 'WIN2' ? 2 : 0, t: g.startTime || g.plannedTime, wo: g.isWalkover, a: g.team1.id, b: g.team2.id})
+const GAMES = id => `games(first:1000 filters:{tournamentId:${id}}){items{id matchId status result startTime plannedTime isWalkover team1{id} team2{id}}}`
 const PARTS = id => `participantList(tournamentId:${id} first:2000){items{status bidSize queuePosition isCaptain totalMapWins totalMapLosses earnedOnTournament team{id} player{id nickname proName rating leaderboardRank win lose preferredRoles}}}`
 const partRow = p => ({id: p.player.id, st: p.status, bid: Number(p.bidSize), q: p.queuePosition, cap: p.isCaptain, w: p.totalMapWins, l: p.totalMapLosses, earn: Number(p.earnedOnTournament), team: p.team?.id || null})
 
 export async function refreshAll() {
   const {activeTournament: act, ongoingTournament: on} = await gql(`{activeTournament{${TF}} ongoingTournament{${TF}}}`)
   const jobs = []
-  if (act) jobs.push(gql(`{teams(first:100 filters:{tournamentId:${act.id}}){items{id name captainId place players{id nickname proName rating leaderboardRank steamAvatar win lose preferredRoles}}} ${GAMES(act.id)} ${PARTS(act.id)} tournamentEvents(first:500 filters:{tournamentId:${act.id} type:[PLAYER_IN,PLAYER_OFF,CAPTAIN_IN,CAPTAIN_OFF]} sort:[CREATED_AT_DESC]){items{type createdAt team{id name} user{id nickname proName}}} tournamentTable(tournamentId:${act.id}){rows{team{id}}}}`).then(d => {
+  if (act) jobs.push(gql(`{teams(first:100 filters:{tournamentId:${act.id}}){items{id name captainId place players{id nickname proName rating leaderboardRank steamAvatar win lose preferredRoles}}} ${GAMES(act.id)} ${PARTS(act.id)} tournamentEvents(first:500 filters:{tournamentId:${act.id} type:[PLAYER_IN,PLAYER_OFF,CAPTAIN_IN,CAPTAIN_OFF]} sort:[CREATED_AT_DESC]){items{type createdAt team{id name} user{id nickname proName}}} tournamentTable(tournamentId:${act.id}){rows{team{id}}} gameUserStats(first:300 sort:CREATED_DESC){items{gameId userId}}}`).then(d => {
     if (!d.teams.items.length) return
     const parts = d.participantList.items.filter(p => p.player)
     parts.forEach(p => upsert(p.player))
     for (const t of d.teams.items) for (const p of t.players) upsert(p)
+    const was = new Map((db.cur?.id === act.id ? db.cur.games : []).filter(g => g.la && g.m).map(g => [g.m, g]))
     db.cur = {...act, teams: d.teams.items.map(t => ({id: t.id, name: t.name, cap: t.captainId, place: t.place, players: t.players.map(p => p.id)})), games: d.games.items.filter(g => g.team1 && g.team2).map(gameRow), parts: parts.map(partRow)}
+    // Составы новых игр свежее снимка, остальные переносим из него.
+    const lineup = new Map(); for (const x of d.gameUserStats.items) { const ten = lineup.get(x.gameId) || lineup.set(x.gameId, []).get(x.gameId); if (!ten.includes(x.userId)) ten.push(x.userId) }
+    setLineups(db.cur, new Map([...lineup].filter(x => x[1].length === 10)), d.tournamentEvents.items.filter(e => e.team && e.user).map(e => [e.user.id, e.team.id, /_OFF$/.test(e.type) ? 0 : e.createdAt]))
+    for (const g of db.cur.games) { const x = was.get(g.m); if (x) { g.la = x.la; g.lb = x.lb } }
     db.order = new Map(d.tournamentTable.rows.map((r, i) => [r.team.id, i]))
     place(db.cur); db.changes = groupChanges(d.tournamentEvents.items)
   }))

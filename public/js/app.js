@@ -1,5 +1,5 @@
 import * as C from './core.js'
-import {db, store, loadBase, loadDrafts, topUpDrafts, fetchDraft, refreshAll, pulse, cutoffs, loadReplay, loadAvatars, recompute} from './data.js'
+import {db, store, loadBase, loadDrafts, topUpDrafts, fetchDraft, refreshAll, pulse, cutoffs, loadReplay, loadAvatars} from './data.js'
 
 // ---------- шаблоны: всё, что подставлено, экранируется само ----------
 class Raw { constructor(s) { this.s = s } toString() { return this.s } }
@@ -100,7 +100,7 @@ function heroesView(p, foe, limit = 6) {
   if (!list.length) return html`<p class="dim">${p.acc ? 'Разобранных игр этого игрока пока нет.' : 'Mixer Cup не показывает Steam этого игрока, поэтому героев не найти.'}</p>`
   const row = x => html`<div class="line">${hero(x.h)}<span class="who"><b>${heroName(x.h)}</b><span>${plural(x.n, 'игра', 'игры', 'игр')}${banned.get(x.h) > 1 ? `, соперник банил ${plural(banned.get(x.h), 'раз', 'раза', 'раз')}` : ''}</span></span><span class="end n">${pct(x.w / x.n)}</span></div>`
   const rest = list.slice(limit), n = list.reduce((a, x) => a + x.n, 0), c = career(p.id), all = c.w + c.l
-  return html`${list.slice(0, limit).map(row)}${rest.length > 0 && html`<details class="more"><summary>Ещё ${plural(rest.length, 'герой', 'героя', 'героев')}</summary>${rest.map(row)}</details>`}${all > n && html`<p class="dim small" style="margin-top:12px">Герои известны в ${n} из ${all} игр, остальных нет в OpenDota или они ещё загружаются.</p>`}`
+  return html`${list.slice(0, limit).map(row)}${rest.length > 0 && html`<details class="more"><summary>Ещё ${plural(rest.length, 'герой', 'героя', 'героев')}</summary>${rest.map(row)}</details>`}${all > n && html`<p class="dim small" style="margin-top:12px">Герои известны в ${n} из ${all} игр. Миксеров до июля 2026 года в OpenDota нет, по ним видны только счёт и деньги.</p>`}`
 }
 function careerFacts(id) {
   const c = career(id), n = c.w + c.l, r = ranking()
@@ -110,7 +110,7 @@ function moneyView(id) {
   const c = career(id); if (!c.hist.length) return ''
   const row = (a, b, cls = '') => html`<tr class="${cls}"><td>${a}</td><td class="n strong">${b}</td></tr>`
   return html`<section><h2>Из чего сложился заработок</h2><div class="cols"><table><tbody>${row('За сыгранные матчи', usd(c.games, 0))}${row('Призовые за топ-3', usd(c.prize, 0))}${row('Ночные серии', usd(c.night, 0))}${row('Всего', usd(c.earn, 0), 'sum')}${row('Ставки за участие', '−' + usd(c.bids, 0))}${row('Чистыми', usd(c.net, 0), 'sum')}</tbody></table>
-    <div class="next dim small"><p>Хайлайты, лучшие катки, розыгрыши и бонусы за друзей не учитываются.</p><p>Матчи и призовые берутся с Mixer Cup. Ночные посчитаны по правилам из канала PARI MIXER CUP: матчи подряд с 00:00 до 07:00 по Москве, 2 матча дают $5, 4 дают $15, 6 дают $30. В марте 2026 платили $15, $35 и $60. Если пропустить ночной матч, серия начинается заново, но набранное остаётся.</p><p>Для супермиксеров правил ночных в канале нет, там они не посчитаны.</p></div></div></section>`
+    <div class="next dim small"><p>Хайлайты, лучшие катки, розыгрыши и бонусы за друзей не учитываются.</p><p>Матчи и призовые берутся с Mixer Cup. Ночные посчитаны по правилам из канала PARI MIXER CUP: матчи подряд с 00:00 до 07:00 по Москве, 2 матча дают $5, 4 дают $15, 6 дают $30. В марте 2026 платили $15, $35 и $60. Если пропустить ночной матч, серия начинается заново, но набранное остаётся. Организаторы свой расчёт по игрокам не публикуют, поэтому ночные могут отличаться на одну ступень.</p><p>Для супермиксеров правил ночных в канале нет, там они не посчитаны.</p></div></div></section>`
 }
 // Сколько ночных уже набрано в этом турнире и что нужно до следующей ступени.
 function nightView(id, t) {
@@ -264,7 +264,7 @@ function play() {
   render()
 }
 const TWITCH = html`<a class="btn main" href="https://www.twitch.tv/pari_mixercup" target="_blank" rel="noopener">Смотреть на Twitch</a>`
-const accuracy = html`<p class="dim small" style="margin-top:22px">Шансы считаются по играм в турнире, прошлым миксерам игроков и MMR. На 2 051 прошлой игре победитель угадан в 62% случаев.</p>`
+const accuracy = html`<p class="dim small" style="margin-top:22px">Шансы считаются по играм в турнире, прошлым миксерам игроков и MMR. На 2 052 прошлых играх победитель угадан в 64% случаев.</p>`
 function hello() {
   const all = [...new Set([...db.cur.teams.flatMap(t => t.players), ...db.cur.parts.filter(p => p.st === 'BID').map(p => p.id)])].map(P).sort((a, b) => nick(a).localeCompare(nick(b), 'ru'))
   return html`<div class="hello"><h1>Кто ты?</h1><p>Впиши ник или найди себя ниже. Покажу твой матч, шансы и кого банить.</p><input id="iam" type="search" autocomplete="off" aria-label="Твой ник" placeholder="Твой ник"><div id="more"></div>
@@ -419,13 +419,13 @@ async function boot() {
   try { await loadBase() } catch { app.innerHTML = '<h1>Не удалось загрузить данные</h1><p class="note">Проверь интернет и обнови страницу.</p>'; return }
   render(); addEventListener('hashchange', render)
   loadAvatars().then(soft, () => {})
-  await Promise.all([loadDrafts().then(() => { recompute(); soft() }), refreshAll().then(soft, failed)])
-  topUpDrafts().then(n => { if (n) { recompute(); soft() } })
+  await Promise.all([loadDrafts().then(soft), refreshAll().then(soft, failed)])
+  topUpDrafts().then(n => { if (n) soft() })
   setInterval(tick, 15000)
   // Следующая проверка ставится только после ответа на прошлую, поэтому запросы не копятся.
   const beat = async () => {
     if (!document.hidden) try {
-      if (await pulse()) { soft(); if (await topUpDrafts()) { recompute(); soft() } }
+      if (await pulse()) { soft(); if (await topUpDrafts()) soft() }
       else { const x = $('#price'); if (x && db.price) x.textContent = usd(db.price.v); stamp() }
     } catch { failed() }
     setTimeout(beat, 10000)

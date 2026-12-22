@@ -69,12 +69,13 @@ test('резерв за $1 не капитан, прогон драфта вос
 
 test('заработок: ночная серия рвётся при пропуске, но набранное остаётся; обнулённые игры восстанавливаются', () => {
   const night = n => `2026-12-${String(n).padStart(2, '0')}T22:00:00Z` // 01:00 по Москве
-  const five = (from, s) => Array.from({length: 5}, (_, i) => ({a: from + i, s}))
-  const games = [1, 2, 3, 4, 5].map(n => ({m: n, w: 1, t: night(n), a: 'A', b: 'B'}))
-  const line = n => ({rw: 1, p: [...(n === 5 ? [...five(1, 0).slice(1), {a: 99, s: 0}] : five(1, 0)), ...five(11, 1)]})
-  const t = {id: 36, winPrize: 10, losePrize: 5, team1Prize: 500, teams: [{id: 'A', place: 1}], games, parts: [
+  const five = from => Array.from({length: 5}, (_, i) => from + i)
+  const games = [1, 2, 3, 4, 5].map(n => ({id: 'g' + n, w: 1, t: night(n), a: 'A', b: 'B'}))
+  const lineup = new Map(games.map((g, i) => [g.id, [...(i === 4 ? [2, 3, 4, 5, 99] : five(1)), ...five(11)]]))
+  const t = {id: 36, winPrize: 10, losePrize: 5, team1Prize: 500, teams: [{id: 'A', place: 1, cap: 2, players: [2, 3, 4, 5, 99]}, {id: 'B', cap: 11, players: five(11)}], games, parts: [
     {id: 1, w: 0, l: 0, earn: 40, team: null, st: 'BID', bid: 1}, {id: 2, w: 5, l: 0, earn: 150, team: 'A', st: 'ACTIVE', bid: 20}]}
-  C.fixParts(t, m => line(+m), i => i)
+  C.setLineups(t, lineup, [[1, 'A', night(1)], [99, 'A', night(5)]]); C.fixParts(t)
+  assert.deepEqual(games[4].la, [2, 3, 4, 5, 99])
   assert.deepEqual([t.parts[0].w, t.parts[0].nb, t.parts[0].run], [4, 4, 0])
   assert.deepEqual(C.money(t, t.parts[0]), {games: 40, prize: 0, night: 15, total: 55, bid: 1})
   assert.deepEqual(C.money(t, t.parts[1]), {games: 50, prize: 100, night: 15, total: 165, bid: 20})
