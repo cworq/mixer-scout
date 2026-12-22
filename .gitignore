@@ -4,3 +4,6 @@ node_modules/
 tools/cache/
 tools/*.log
 *.tmp
+
+.vercel
+.env*
