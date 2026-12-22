@@ -1,0 +1,112 @@
+import {unpackBase, compactMatch, steamIdOf, buildElo, strengths, simulate, cutoff, SLOTS} from './core.js'
+const TF = 'id name status applicationTime seedTime startTime endTime maxBid winPrize losePrize team1Prize team2Prize team3Prize gamesCompleted gamesTotal'
+export const db = {players: new Map(), tours: [], cur: null, red: null, drafts: new Map(), draftsOf: new Map(), heroes: {}, avatars: new Map(), changes: [], order: new Map(), price: null, perMin: 0.009, liveAt: 0, error: '', past: {}, log: null, picks: [], choices: [], sig: ''}
+export const store = {get(k) { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }}
+export async function gql(query) {
+  const r = await fetch('https://api.mixer-cup.gg', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({query}), signal: AbortSignal.timeout(25000)})
+  const j = await r.json(); if (!r.ok || j.errors) throw Error('api'); return j.data
+}
+const file = async f => { const r = await fetch('data/' + f); if (!r.ok) throw Error(f); return r.json() }
+
+export async function loadBase() {
+  const [base, heroes] = await Promise.all([file('base.json').then(unpackBase), file('heroes.json')])
+  Object.assign(db, {players: base.players, tours: base.tours, heroes, baseAt: base.at})
+  db.excl = base.excl; db.cur = db.tours.find(t => t.status === 'ACTIVE') || db.tours.find(t => !t.kind && t.teams.length)
+  db.red = db.tours.find(t => ['REDUCTION', 'SEED'].includes(t.status)) || null
+  recompute()
+}
+export async function loadDrafts() {
+  const soft = (f, d) => file(f).catch(() => d)
+  const [list, past, log] = await Promise.all([soft(`drafts-${db.excl}.json`, []), soft('players.json', {}), soft('red.json', null)])
+  for (const d of list) db.drafts.set(d.id, d)
+  db.past = past; db.log = log
+  for (const g of db.cur.games) if (g.m && !db.drafts.has(String(g.m))) { const d = store.get('d:' + g.m); if (d) db.drafts.set(d.id, d) }
+}
+export async function fetchDraft(m) {
+  if (db.drafts.has(String(m))) return db.drafts.get(String(m))
+  const r = await fetch('https://api.opendota.com/api/matches/' + m, {signal: AbortSignal.timeout(25000)})
+  if (!r.ok) throw Error(r.status)
+  const d = compactMatch(await r.json())
+  if (!d || !d.pb.length) throw Error('empty')
+  db.drafts.set(d.id, d); store.set('d:' + m, d); return d
+}
+// Свежие игры, которых ещё нет в снимке, браузер берёт из OpenDota сам.
+export async function topUpDrafts() {
+  const miss = db.cur.games.filter(g => g.w && g.m && !db.drafts.has(String(g.m))).sort((a, b) => Date.parse(b.t) - Date.parse(a.t)).slice(0, 10)
+  let n = 0
+  for (const g of miss) try { await fetchDraft(g.m); n++ } catch (e) { if (e.message === '429') break }
+  return n
+}
+export function recompute() {
+  const {elo, count} = buildElo(db.tours)
+  db.elo = elo; db.count = count
+  if (db.cur) { db.S = strengths(db.cur, db.players, elo); db.sim = simulate(db.cur, db.S); db.teamOf = new Map(db.cur.teams.flatMap(t => t.players.map(p => [p, t]))) }
+}
+const upsert = p => { const old = db.players.get(p.id) || {roles: []}; db.players.set(p.id, {...old, id: p.id, n: p.nickname, pro: p.proName, r: p.rating, lb: p.leaderboardRank ?? old.lb, acc: old.acc || steamIdOf(p.steamAvatar), win: p.win ?? old.win, lose: p.lose ?? old.lose, roles: p.preferredRoles || old.roles || []}) }
+const place = t => { const i = db.tours.findIndex(x => x.id === t.id); if (i < 0) db.tours.unshift(t); else db.tours[i] = t }
+const gameRow = g => ({m: g.matchId, s: g.status, w: g.result === 'WIN1' ? 1 : g.result === 'WIN2' ? 2 : 0, t: g.startTime || g.plannedTime, wo: g.isWalkover, a: g.team1.id, b: g.team2.id})
+const GAMES = id => `games(first:1000 filters:{tournamentId:${id}}){items{matchId status result startTime plannedTime isWalkover team1{id} team2{id}}}`
+const PARTS = id => `participantList(tournamentId:${id} first:2000){items{status bidSize queuePosition isCaptain totalMapWins totalMapLosses earnedOnTournament team{id} player{id nickname proName rating leaderboardRank win lose preferredRoles}}}`
+const partRow = p => ({id: p.player.id, st: p.status, bid: Number(p.bidSize), q: p.queuePosition, cap: p.isCaptain, w: p.totalMapWins, l: p.totalMapLosses, earn: Number(p.earnedOnTournament), team: p.team?.id || null})
+
+export async function refreshAll() {
+  const {activeTournament: act, ongoingTournament: on} = await gql(`{activeTournament{${TF}} ongoingTournament{${TF}}}`)
+  const jobs = []
+  if (act) jobs.push(gql(`{teams(first:100 filters:{tournamentId:${act.id}}){items{id name captainId place players{id nickname proName rating leaderboardRank steamAvatar win lose preferredRoles}}} ${GAMES(act.id)} ${PARTS(act.id)} tournamentEvents(first:500 filters:{tournamentId:${act.id} type:[PLAYER_IN,PLAYER_OFF,CAPTAIN_IN,CAPTAIN_OFF]} sort:[CREATED_AT_DESC]){items{type createdAt team{id name} user{id nickname proName}}} tournamentTable(tournamentId:${act.id}){rows{team{id}}}}`).then(d => {
+    if (!d.teams.items.length) return
+    const parts = d.participantList.items.filter(p => p.player)
+    parts.forEach(p => upsert(p.player))
+    for (const t of d.teams.items) for (const p of t.players) { upsert(p); if (p.steamAvatar) db.avatars.set(p.id, p.steamAvatar) }
+    db.cur = {...act, teams: d.teams.items.map(t => ({id: t.id, name: t.name, cap: t.captainId, place: t.place, players: t.players.map(p => p.id)})), games: d.games.items.filter(g => g.team1 && g.team2).map(gameRow), parts: parts.map(partRow)}
+    db.order = new Map(d.tournamentTable.rows.map((r, i) => [r.team.id, i]))
+    place(db.cur); db.changes = groupChanges(d.tournamentEvents.items)
+  }))
+  if (on && on.id !== act?.id) jobs.push(on.status === 'SEED' ? refreshPicks(on.id) : null, gql(`{${PARTS(on.id)}}`).then(d => {
+    const parts = d.participantList.items.filter(p => p.player); parts.forEach(p => upsert(p.player))
+    db.red = {teams: [], games: [], ...on, parts: parts.map(partRow)}; place(db.red)
+  }), refreshPrice(on.id))
+  else db.red = null
+  await Promise.all(jobs)
+  recompute(); db.liveAt = Date.now(); db.error = ''
+}
+// Во время драфта капитанов: кого уже выбрали и какие карточки сейчас перед капитаном.
+export async function refreshPicks(id) {
+  const d = await gql(`{tournamentEvents(first:200 filters:{tournamentId:${id} type:[PICK_PLAYER,PICK_SKIP]} sort:[CREATED_AT_DESC]){items{type createdAt team{id name} user{id}}} captainPickChoices(tournamentId:${id}){choices{id}}}`)
+  db.picks = d.tournamentEvents.items.reverse(); db.choices = (d.captainPickChoices?.choices || []).map(c => c.id)
+}
+// Лёгкая проверка каждые 10 секунд: пара сотен байт. Полная загрузка идёт, только если что-то изменилось.
+export async function pulse() {
+  const r = db.red?.id
+  const d = await gql(`{activeTournament{id status gamesCompleted} ongoingTournament{id status participantCount} games(first:5 filters:{tournamentId:${db.cur.id} status:ACTIVE}){items{matchId team1{id}}} ${r ? `currentBid(tournamentId:${r}){currentBid bidAvailableTill}` : ''}}`)
+  if (r) takePrice(d.currentBid)
+  const sig = JSON.stringify([d.activeTournament, d.ongoingTournament, d.games.items]), was = db.sig
+  db.sig = sig; db.liveAt = Date.now(); db.error = ''
+  const seed = d.ongoingTournament?.status === 'SEED'
+  if ((was && was !== sig) || seed) { await refreshAll(); return true }
+  return false
+}
+export async function refreshPrice(id = db.red?.id) {
+  if (!id) return
+  const {currentBid: b} = await gql(`{currentBid(tournamentId:${id}){currentBid bidAvailableTill}}`)
+  takePrice(b)
+}
+function takePrice(b) {
+  if (!b) { db.price = null; return }
+  const p = {v: Number(b.currentBid), till: Date.parse(b.bidAvailableTill)}
+  // Скорость падения меряем по двум живым замерам, до этого берём наблюдавшуюся: 0,009 $ в минуту.
+  if (db.price && p.till > db.price.till && p.v < db.price.v) db.perMin = (db.price.v - p.v) / ((p.till - db.price.till) / 60000)
+  db.price = p
+}
+// Журнал пишет «ушёл» и «пришёл» отдельными строками. Склеиваем в замену, если между ними меньше 5 минут.
+export function groupChanges(items) {
+  const res = [], open = {}
+  for (const e of items.slice().reverse()) {
+    if (!e.team || !e.user) continue
+    const [role, dir] = e.type.split('_'), k = e.team.id + role, at = Date.parse(e.createdAt)
+    let c = open[k]
+    if (!c || at - c.at > 3e5 || (dir === 'OFF' && c.in.length)) { c = open[k] = {team: e.team, role, at, in: [], off: []}; res.push(c) }
+    c[dir === 'IN' ? 'in' : 'off'].push({id: e.user.id, n: e.user.proName || e.user.nickname}); c.at = at
+  }
+  return res.reverse()
+}
+export const cutoffs = () => db.tours.filter(t => !t.kind && t.status !== 'REDUCTION' && t.parts.length > SLOTS).map(t => ({t, c: cutoff(t.parts), k: cutoff(t.parts, 24)})).filter(x => x.c)

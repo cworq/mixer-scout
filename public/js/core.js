@@ -1,0 +1,218 @@
+// Общая логика без DOM: работает и в браузере, и в сборщике, и в тестах.
+export function steamIdOf(avatar) {
+  const id = String(avatar || '').match(/7656\d{13}/)?.[0]
+  return id ? Number(BigInt(id) - 76561197960265728n) : null
+}
+// Из мегабайта OpenDota оставляем драфт, составы и итоговые цифры.
+export function compactMatch(m) {
+  if (!m?.match_id || !Array.isArray(m.players) || m.players.length !== 10) return null
+  return {
+    id: String(m.match_id), t: m.start_time, d: m.duration, rw: m.radiant_win ? 1 : 0, s: [m.radiant_score, m.dire_score],
+    pb: (m.picks_bans || []).slice().sort((a, b) => a.order - b.order).map(p => [p.team, p.is_pick ? 1 : 0, p.hero_id]),
+    p: m.players.map(p => ({a: p.account_id || null, s: p.player_slot < 128 ? 0 : 1, h: p.hero_id, k: p.kills, d: p.deaths, as: p.assists, nw: p.net_worth ?? null, gpm: p.gold_per_min ?? null, lane: p.lane_role ?? null, g10: p.gold_t?.[10] ?? null})),
+    ga: m.radiant_gold_adv ? m.radiant_gold_adv.filter((_, i) => i % 2 === 0) : null
+  }
+}
+
+// ---------- снимок истории ----------
+export function packBase(full, players) {
+  const ids = Object.keys(players), pi = new Map(ids.map((id, i) => [id, i]))
+  return {at: Date.now(),
+    players: ids.map(id => { const p = players[id]; return [id, p.n, p.pro, p.r, p.lb, p.acc, p.win, p.lose, p.roles] }),
+    tours: full.map(({teams, games, parts, ...t}) => {
+      const ti = new Map(teams.map((x, i) => [x.id, i]))
+      return {...t,
+        teams: teams.map(x => [x.id, x.name, pi.get(x.cap) ?? -1, x.place, x.players.map(p => pi.get(p) ?? -1)]),
+        games: games.map(g => [g.m, g.s, g.w, g.t, g.wo ? 1 : 0, ti.get(g.a), ti.get(g.b), ...(g.la ? [g.la.map(p => pi.get(p)), g.lb.map(p => pi.get(p))] : [])]),
+        parts: parts.map(p => [pi.get(p.id), p.st, p.bid, p.q, p.cap ? 1 : 0, p.w, p.l, p.earn, p.team ? ti.get(p.team) ?? -1 : -1])}
+    })}
+}
+export function unpackBase(b) {
+  const ids = b.players.map(p => p[0])
+  const players = new Map(b.players.map(p => [p[0], {id: p[0], n: p[1], pro: p[2], r: p[3], lb: p[4], acc: p[5], win: p[6], lose: p[7], roles: p[8] || []}]))
+  const tours = b.tours.map(t => ({...t,
+    teams: t.teams.map(x => ({id: x[0], name: x[1], cap: ids[x[2]], place: x[3], players: x[4].map(i => ids[i]).filter(Boolean)})),
+    games: t.games.map(g => ({m: g[0], s: g[1], w: g[2], t: g[3], wo: !!g[4], a: t.teams[g[5]]?.[0], b: t.teams[g[6]]?.[0], ...(g[7] && {la: g[7].map(i => ids[i]), lb: g[8].map(i => ids[i])})})).filter(g => g.a && g.b),
+    parts: t.parts.map(p => ({id: ids[p[0]], st: p[1], bid: p[2], q: p[3], cap: !!p[4], w: p[5], l: p[6], earn: p[7], team: t.teams[p[8]]?.[0] || null}))}))
+  return {at: b.at, players, tours}
+}
+
+// ---------- модель силы ----------
+// Коэффициенты подобраны логистической регрессией на 4353 играх 2025–2026 годов (tools/backtest.mjs).
+const W = {mmr: 0.167, elo: 0.384, rec: 1.113}
+export const sigmoid = x => 1 / (1 + Math.exp(-x))
+const played = g => g.w && !g.wo
+// Кто играл: пятёрка из матча, а если матча ещё нет, нынешний состав команды.
+const five = (g, side, T) => g['l' + side]?.length > 2 ? g['l' + side] : T.get(g[side])?.players || []
+export function buildElo(tours) {
+  const elo = new Map(), count = new Map()
+  const games = tours.flatMap(t => {
+    const T = new Map(t.teams.map(x => [x.id, x]))
+    return t.games.filter(g => played(g) && T.has(g.a) && T.has(g.b)).map(g => ({t: Date.parse(g.t), w: g.w, A: five(g, 'a', T), B: five(g, 'b', T)})).filter(g => g.A.length > 2 && g.B.length > 2)
+  }).sort((x, y) => x.t - y.t)
+  const avg = p => p.length ? p.reduce((s, i) => s + (elo.get(i) || 0), 0) / p.length : 0
+  for (const g of games) {
+    const exp = 1 / (1 + 10 ** ((avg(g.B) - avg(g.A)) / 400)), d = 16 * ((g.w === 1 ? 1 : 0) - exp)
+    for (const i of g.A) { elo.set(i, (elo.get(i) || 0) + d); count.set(i, (count.get(i) || 0) + 1) }
+    for (const i of g.B) { elo.set(i, (elo.get(i) || 0) - d); count.set(i, (count.get(i) || 0) + 1) }
+  }
+  return {elo, count}
+}
+export function records(tour) {
+  const r = new Map(tour.teams.map(t => [t.id, {w: 0, l: 0, form: []}]))
+  for (const g of tour.games.filter(g => g.w).sort((x, y) => Date.parse(x.t) - Date.parse(y.t)))
+    for (const [id, won] of [[g.a, g.w === 1], [g.b, g.w === 2]]) { const x = r.get(id); if (x) { x[won ? 'w' : 'l']++; x.form.push(won ? 1 : 0) } }
+  return r
+}
+export function strengths(tour, players, elo) {
+  const rec = records(tour)
+  return new Map(tour.teams.map(t => {
+    const n = t.players.length || 1, r = rec.get(t.id)
+    const mmr = t.players.reduce((s, i) => s + (players.get(i)?.r || 0), 0)
+    const e = t.players.reduce((s, i) => s + (elo.get(i) || 0), 0) / n
+    return [t.id, {mmr, elo: e, ...r, s: W.mmr * mmr / n / 1000 + W.elo * e / 100 + W.rec * (r.w - r.l) / (r.w + r.l + 6)}]
+  }))
+}
+export const winProb = (S, a, b) => sigmoid((S.get(a)?.s || 0) - (S.get(b)?.s || 0))
+
+// Доигрываем турнир много раз. Шум силы отражает, что силу команды мы знаем неточно.
+export function simulate(tour, S, runs = 4000, rnd = Math.random) {
+  const ids = tour.teams.map(t => t.id), ix = new Map(ids.map((id, i) => [id, i])), n = ids.length
+  const base = new Float64Array(n), left = []
+  for (const g of tour.games) {
+    if (g.w) base[ix.get(g.w === 1 ? g.a : g.b)]++
+    else if (g.s !== 'COMPLETE') left.push([ix.get(g.a), ix.get(g.b)])
+  }
+  const s0 = ids.map(id => S.get(id).s), top1 = Array(n).fill(0), top3 = Array(n).fill(0), wins = Array(n).fill(0)
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd())
+  for (let k = 0; k < runs; k++) {
+    const w = Float64Array.from(base), s = s0.map(x => x + gauss() * 0.3)
+    for (const [a, b] of left) w[rnd() < sigmoid(s[a] - s[b]) ? a : b]++
+    const order = [...w.keys()].map(i => [w[i] + rnd() * 0.5, i]).sort((x, y) => y[0] - x[0])
+    top1[order[0][1]]++; for (const o of order.slice(0, 3)) top3[o[1]]++
+    for (let i = 0; i < n; i++) wins[i] += w[i]
+  }
+  return new Map(ids.map((id, i) => [id, {top1: top1[i] / runs, top3: top3[i] / runs, wins: wins[i] / runs}]))
+}
+
+// ---------- драфты ----------
+// Сторону определяем по победителю, поэтому замены в составах ничего не ломают.
+export function linkDraft(game, d) {
+  if (!d || !game.w) return null
+  const aSide = (game.w === 1) === (d.rw === 1) ? 0 : 1
+  return {...d, sideOf: {[game.a]: aSide, [game.b]: 1 - aSide}}
+}
+export function teamDrafts(tour, drafts, teamId) {
+  return tour.games.filter(g => g.a === teamId || g.b === teamId).map(g => {
+    const d = linkDraft(g, drafts.get(String(g.m)))
+    return d && {game: g, d, side: d.sideOf[teamId], won: (g.w === 1) === (g.a === teamId), opp: g.a === teamId ? g.b : g.a}
+  }).filter(Boolean)
+}
+// past: строки [герой, игр, побед, у, с, п, игр за 90 дней, побед за 90 дней, игр в супермиксерах, побед там].
+export function playerHeroes(allDrafts, acc, past = {}, recent = false) {
+  const h = new Map((past[acc] || []).map(r => [r[0], recent ? {h: r[0], n: r[6], w: r[7], k: 0, d: 0, as: 0} : {h: r[0], n: r[1], w: r[2], k: r[3], d: r[4], as: r[5], sn: r[8], sw: r[9]}]))
+  if (acc) for (const d of allDrafts) for (const p of d.p) if (p.a === acc) {
+    const x = h.get(p.h) || {h: p.h, n: 0, w: 0, k: 0, d: 0, as: 0}
+    x.n++; x.w += (p.s === 0) === (d.rw === 1) ? 1 : 0; x.k += p.k; x.d += p.d; x.as += p.as; h.set(p.h, x)
+  }
+  return [...h.values()].filter(x => x.n).sort((a, b) => b.n - a.n || b.w - a.w)
+}
+export function heroMeta(drafts) {
+  const m = new Map(), get = h => m.get(h) || (m.set(h, {h, pick: 0, ban: 0, win: 0, ban1: 0}), m.get(h))
+  for (const d of drafts) d.pb.forEach(([side, pick, h], i) => {
+    const x = get(h)
+    if (pick) { x.pick++; if ((side === 0) === (d.rw === 1)) x.win++ } else { x.ban++; if (i < 7) x.ban1++ }
+  })
+  return {n: drafts.length, list: [...m.values()].sort((a, b) => b.pick + b.ban - a.pick - a.ban)}
+}
+// Кого банить против команды: сыгранность героя у нынешнего состава плюс результат на нём.
+export function banPlan(roster, allDrafts, limit = 8, past = {}) {
+  const out = new Map()
+  for (const p of roster) for (const x of playerHeroes(allDrafts, p.acc, past, true)) {
+    if (x.n < 2) continue
+    const wr = (x.w + 3) / (x.n + 6) // сглаживание: 2 победы из 2 ещё не 100 %
+    const score = Math.sqrt(x.n) * (wr - 0.32)
+    const o = out.get(x.h)
+    if (o) { o.score += score * 0.6; o.by.push({p, ...x}) } else out.set(x.h, {h: x.h, score, by: [{p, ...x}]})
+  }
+  return [...out.values()].sort((a, b) => b.score - a.score).slice(0, limit)
+}
+
+// ---------- игроки ----------
+export function mates(tours, id) {
+  const m = new Map()
+  for (const t of tours) {
+    const T = new Map(t.teams.map(x => [x.id, x]))
+    for (const g of t.games) if (played(g)) for (const [mine, other, won] of [[five(g, 'a', T), five(g, 'b', T), g.w === 1], [five(g, 'b', T), five(g, 'a', T), g.w === 2]]) {
+      if (!mine.includes(id)) continue
+      const add = (q, k) => { const x = m.get(q) || {id: q, with: [0, 0], vs: [0, 0]}; x[k][won ? 0 : 1]++; m.set(q, x) }
+      for (const q of mine) if (q !== id) add(q, 'with')
+      for (const q of other) add(q, 'vs')
+    }
+  }
+  return [...m.values()]
+}
+
+// ---------- редукцион ----------
+export const SLOTS = 120
+// Порог входа: 120-я по величине ставка. Кто поставил меньше, в основу сразу не попал.
+export function cutoff(parts, n = SLOTS) {
+  const b = parts.map(p => p.bid).filter(x => x > 1).sort((x, y) => y - x)
+  return b.length >= n ? b[n - 1] : null
+}
+// Сколько минут до цены при линейном падении.
+export const minutesTo = (price, target, perMin) => perMin > 0 && price > target ? (price - target) / perMin : 0
+export function payout(wins, games, bid, place, t = {}) {
+  const prize = [t.team1Prize, t.team2Prize, t.team3Prize][place - 1]
+  return wins * (Number(t.winPrize) || 10) + (games - wins) * (Number(t.losePrize) || 5) + (prize ? prize / 5 : 0) - bid
+}
+
+// ---------- драфт капитанов ----------
+// Правила: первые 24 купивших становятся капитанами. Первым выбирает капитан с самым низким MMR,
+// очередь идёт змейкой. Капитану показывают 8 сильнейших свободных. Веса выбора подобраны на 15 драфтах.
+export const WINDOW = 8
+const PICK = {place: 1.0, main: 0.43, any: 0.1, mates: 0.8}
+export function draftOrder(captains, rounds = 4) {
+  const asc = captains.slice().sort((a, b) => a.r - b.r || (a.id < b.id ? -1 : 1))
+  return Array.from({length: rounds}, (_, k) => k % 2 ? asc.slice().reverse() : asc).flat()
+}
+// Кто капитан: отметка сайта, а пока её нет, 24 самые дорогие ставки (цена только падает, значит, они были первыми).
+export function guessCaptains(parts, n = 24) {
+  const marked = parts.filter(p => p.cap)
+  if (marked.length >= n) return marked.slice(0, n)
+  return parts.filter(p => p.bid > 1).sort((a, b) => b.bid - a.bid).slice(0, n)
+}
+export function simulateDraft({captains, pool, order = draftOrder(captains), done = [], mates = () => false, runs = 600, rnd = Math.random}) {
+  const P = pool.slice().sort((a, b) => b.r - a.r), ix = new Map(P.map((p, i) => [p.id, i])), cix = new Map(captains.map((c, i) => [c.id, i]))
+  const n = P.length, m = captains.length, got = Array.from({length: n}, () => new Uint32Array(m)), seen = Array.from({length: n}, () => new Uint32Array(m)), turn = new Float64Array(n), taken = new Uint32Array(n)
+  const know = P.map(p => captains.map(c => mates(c.id, p.id) ? PICK.mates : 0))
+  for (let k = 0; k < runs; k++) {
+    const free = P.map((_, i) => i), main = captains.map(c => new Set(c.roles?.slice(0, 1))), any = captains.map(c => new Set(c.roles || [])), saw = Array.from({length: n}, () => new Set())
+    order.forEach((c, step) => {
+      const ci = cix.get(c.id); if (!free.length) return
+      let at
+      if (step < done.length) { at = free.indexOf(ix.get(done[step])); if (at < 0) return }
+      else {
+        const w = []; let sum = 0
+        for (let j = 0; j < Math.min(WINDOW, free.length); j++) {
+          const p = P[free[j]], r = p.roles || []
+          saw[free[j]].add(ci)
+          sum += w[j] = Math.exp(-PICK.place * j / 10 + (r[0] && main[ci].has(r[0]) ? 0 : PICK.main) + (r.some(x => !any[ci].has(x)) ? PICK.any : 0) + know[free[j]][ci])
+        }
+        let x = rnd() * sum; at = 0
+        while (at < w.length - 1 && (x -= w[at]) > 0) at++
+      }
+      const i = free.splice(at, 1)[0], r = P[i].roles || []
+      got[i][ci]++; turn[i] += step + 1; taken[i]++
+      if (r[0]) main[ci].add(r[0]); for (const x of r) any[ci].add(x)
+    })
+    saw.forEach((s, i) => { for (const c of s) seen[i][c]++ })
+  }
+  return new Map(P.map((p, i) => [p.id, {rank: i + 1, turn: taken[i] ? turn[i] / taken[i] : null, taken: taken[i] / runs,
+    by: captains.map((c, j) => ({id: c.id, p: got[i][j] / runs, seen: seen[i][j] / runs})).sort((a, b) => b.p - a.p)}]))
+}
+export function matesIndex(tours) {
+  const s = new Set()
+  for (const t of tours) for (const T of t.teams) for (const a of T.players) for (const b of T.players) if (a !== b) s.add(a + b)
+  return (a, b) => s.has(a + b)
+}

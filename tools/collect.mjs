@@ -1,0 +1,123 @@
+// Сборщик снимка. Запускается сам в GitHub Actions, вручную: npm run collect [сколько матчей докачать за запуск]
+//   store/        исходные данные, которые копятся между запусками (турниры, матчи, ход редукциона)
+//   public/data/  готовые файлы для сайта
+import fs from 'node:fs'
+import path from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {compactMatch, steamIdOf, packBase} from '../public/js/core.js'
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+const storeDir = path.join(root, 'store'), out = path.join(root, 'public/data')
+fs.mkdirSync(storeDir, {recursive: true}); fs.mkdirSync(out, {recursive: true})
+const LIMIT = Number(process.argv[2] || 60)
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const read = (f, d = null) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return d } }
+const save = (f, d) => { const s = JSON.stringify(d); if (fs.existsSync(f) && fs.readFileSync(f, 'utf8') === s) return; fs.writeFileSync(f + '.tmp', s); fs.renameSync(f + '.tmp', f) }
+const S = f => path.join(storeDir, f), O = f => path.join(out, f)
+async function gql(api, query, tries = 3) {
+  for (let i = 1; ; i++) try {
+    const r = await fetch(api, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({query}), signal: AbortSignal.timeout(40000)})
+    const j = await r.json(); if (j.errors) throw Error(JSON.stringify(j.errors).slice(0, 300)); return j.data
+  } catch (e) { if (i >= tries) throw e; await sleep(1500 * i) }
+}
+const MAIN = 'https://api.mixer-cup.gg'
+const SOURCES = [{key: '', api: MAIN}, {key: 'pari-', api: 'https://prod-pari-api.cyberoracle.io', kind: 'super'}, {key: 'winline-', api: 'https://prod-winline-api.cyberoracle.io', kind: 'super'}]
+
+async function loadTour(src, t) {
+  const id = src.key ? src.key + t.id : t.id, file = S(`tour-${id}.json`), old = read(file)
+  if (t.status === 'COMPLETE' && old?.status === 'COMPLETE') return old
+  const f = `filters:{tournamentId:${t.id}}`
+  const d = await gql(src.api, `{
+    teams(first:200 ${f}){items{id name captainId place players{id}}}
+    games(first:2000 ${f}){items{matchId status result startTime plannedTime isWalkover team1{id} team2{id}}}
+    participantList(tournamentId:${t.id} first:2000){items{status bidSize queuePosition isCaptain totalMapWins totalMapLosses earnedOnTournament team{id} player{id nickname proName rating leaderboardRank steamAvatar win lose preferredRoles}}}}`)
+  const tour = {...t, id, ...(src.kind && {kind: src.kind}),
+    teams: d.teams.items.map(x => ({id: x.id, name: x.name, cap: x.captainId, place: x.place, players: x.players.map(p => p.id)})),
+    games: d.games.items.filter(g => g.team1 && g.team2 && g.result !== 'CANCELED').map(g => ({m: g.matchId, s: g.status, w: g.result === 'WIN1' ? 1 : g.result === 'WIN2' ? 2 : 0, t: g.startTime || g.plannedTime, wo: g.isWalkover, a: g.team1.id, b: g.team2.id})),
+    parts: d.participantList.items.filter(p => p.player).map(p => ({id: p.player.id, st: p.status, bid: Number(p.bidSize), q: p.queuePosition, cap: p.isCaptain, w: p.totalMapWins, l: p.totalMapLosses, earn: Number(p.earnedOnTournament), team: p.team?.id || null,
+      n: p.player.nickname, pro: p.player.proName, r: p.player.rating, lb: p.player.leaderboardRank, acc: steamIdOf(p.player.steamAvatar), win: p.player.win, lose: p.player.lose, roles: p.player.preferredRoles || []}))}
+  if (t.status === 'COMPLETE') save(file, tour)
+  return tour
+}
+const TF = 'id name status applicationTime seedTime startTime endTime maxBid winPrize losePrize team1Prize team2Prize team3Prize gamesCompleted gamesTotal participantCount'
+const lists = await Promise.all(SOURCES.map(async src => {
+  try { const d = await gql(src.api, `{tournaments(first:100){items{${TF}}}}`); const res = []
+    for (let i = 0; i < d.tournaments.items.length; i += 4) res.push(...await Promise.all(d.tournaments.items.slice(i, i + 4).map(t => loadTour(src, t)))); return res
+  } catch (e) { // архивный источник может однажды закрыться, тогда берём сохранённое
+    if (!src.key) throw e
+    console.log(src.key, 'недоступен, беру сохранённое'); return fs.readdirSync(storeDir).filter(f => f.startsWith('tour-' + src.key)).map(f => read(S(f)))
+  }
+}))
+const full = lists.flat().sort((a, b) => Date.parse(b.startTime) - Date.parse(a.startTime))
+console.log('Турниров:', full.length, 'игр:', full.reduce((s, t) => s + t.games.length, 0))
+
+// Один человек на разных площадках имеет разные id. Сводим по Steam к id основного сайта.
+const byAcc = new Map()
+for (const t of full) if (!t.kind) for (const p of t.parts) if (p.acc && !byAcc.has(p.acc)) byAcc.set(p.acc, p.id)
+for (const t of full) if (t.kind) for (const p of t.parts) if (p.acc && !byAcc.has(p.acc)) byAcc.set(p.acc, p.id)
+for (const t of full) if (t.kind) { const map = new Map(t.parts.map(p => [p.id, byAcc.get(p.acc) || p.id])); t.parts.forEach(p => { p.id = map.get(p.id) }); t.teams.forEach(x => { x.players = x.players.map(i => map.get(i) || i); x.cap = map.get(x.cap) || x.cap }) }
+
+const cur = full.find(t => !t.kind && t.status === 'ACTIVE') || full.find(t => !t.kind && t.games.length)
+const red = full.find(t => !t.kind && ['REDUCTION', 'SEED'].includes(t.status))
+const matches = new Map(full.map(t => [t.id, new Map((read(S(`matches-${t.id}.json`), [])).map(m => [m.id, m]))]))
+// Кто и когда появился в редукционе: API времени не отдаёт, поэтому записываем сами.
+if (red) {
+  const f = S(`red-${red.id}.json`), log = read(f, {id: red.id, seen: {}, price: []}), now = Math.round(Date.now() / 60000)
+  for (const p of red.parts) log.seen[p.id] ??= [now, p.bid]
+  try { const {currentBid: b} = await gql(MAIN, `{currentBid(tournamentId:${red.id}){currentBid}}`); if (b && now - (log.price.at(-1)?.[0] || 0) >= 55) log.price.push([now, Number(b.currentBid)]) } catch {}
+  save(f, log); save(O('red.json'), log)
+}
+save(O('heroes.json'), await (async () => { try { const h = await (await fetch('https://api.opendota.com/api/heroes', {signal: AbortSignal.timeout(20000)})).json(); return Object.fromEntries(h.map(h => [h.id, [h.localized_name, h.name.replace('npc_dota_hero_', ''), h.primary_attr]])) } catch { return read(O('heroes.json'), {}) } })())
+
+function publish() {
+  const players = {}
+  for (const k of [false, true]) for (const t of full) if (!!t.kind === k) for (const p of t.parts) { const x = players[p.id] ??= {n: p.n, pro: p.pro, r: p.r, lb: p.lb, acc: p.acc, win: p.win, lose: p.lose, roles: p.roles}; x.acc ||= p.acc }
+  const idOf = new Map(Object.entries(players).filter(([, p]) => p.acc).map(([id, p]) => [p.acc, id]))
+  // Настоящие пятёрки берём из матчей: состав команды к концу турнира не равен составу в каждой игре.
+  for (const t of full) for (const g of t.games) {
+    const m = g.m && matches.get(t.id).get(String(g.m)); if (!m || !g.w) continue
+    const side = (g.w === 1) === (m.rw === 1) ? 0 : 1, five = s => m.p.filter(p => p.s === s).map(p => idOf.get(p.a)).filter(Boolean)
+    g.la = five(side); g.lb = five(1 - side)
+  }
+  // Если кроме времени ничего не изменилось, файл не трогаем: незачем зря выкладывать сайт заново.
+  const base = {...packBase(full, players), excl: cur.id}, was = read(O('base.json'))
+  if (JSON.stringify({...base, at: 0}) !== JSON.stringify({...was, at: 0})) save(O('base.json'), base)
+  save(O(`drafts-${cur.id}.json`), [...matches.get(cur.id).values()])
+  for (const f of fs.readdirSync(out)) if (/^drafts-/.test(f) && f !== `drafts-${cur.id}.json`) fs.unlinkSync(O(f))
+  // Герои каждого игрока по всем турнирам, кроме текущего (его сайт считает вживую).
+  const agg = {}, fresh = Date.now() / 1000 - 90 * 86400
+  for (const t of full) if (t.id !== cur.id) for (const m of matches.get(t.id).values()) for (const p of m.p) if (p.a) {
+    const x = (agg[p.a] ??= {})[p.h] ??= [0, 0, 0, 0, 0, 0, 0, 0, 0], won = (p.s === 0) === (m.rw === 1) ? 1 : 0
+    x[0]++; x[1] += won; x[2] += p.k; x[3] += p.d; x[4] += p.as
+    if (m.t > fresh) { x[5]++; x[6] += won }
+    if (t.kind) { x[7]++; x[8] += won }
+  }
+  save(O('players.json'), Object.fromEntries(Object.entries(agg).map(([a, h]) => [a, Object.entries(h).map(([k, v]) => [+k, ...v])])))
+}
+publish()
+const order = [cur, ...full.filter(t => t.kind), ...full.filter(t => !t.kind && t !== cur)]
+const all = order.flatMap(t => t.games.filter(g => g.m && g.s === 'COMPLETE' && !matches.get(t.id).has(String(g.m))).map(g => ({t: t.id, m: g.m, tries: 0})))
+const skip = read(S('skip.json'), {}), queue = all.filter(j => (skip[j.m] || 0) < 5).slice(0, LIMIT)
+console.log('Не хватает матчей:', all.length, 'в этом запуске:', queue.length)
+// Одна общая очередь: 50 запросов в минуту при лимите 60. На 429 ждём новую минуту и возвращаем матч в очередь.
+let ok = 0, bad = 0, slot = 0, stop = false, waits = 0
+const dirty = new Set()
+const flush = () => { for (const id of dirty) save(S(`matches-${id}.json`), [...matches.get(id).values()].sort((a, b) => a.t - b.t)); dirty.clear(); save(S('skip.json'), skip) }
+async function worker() {
+  while (queue.length && !stop) {
+    const job = queue.shift(); slot = Math.max(slot + 1200, Date.now()); await sleep(slot - Date.now())
+    try {
+      const r = await fetch('https://api.opendota.com/api/matches/' + job.m, {signal: AbortSignal.timeout(30000)})
+      if (r.status === 429) {
+        if (++waits > 40 || Number(r.headers.get('x-rate-limit-remaining-day') ?? 1) <= 0) { console.log('Лимит OpenDota, остальное в следующий раз'); stop = true; break }
+        queue.unshift(job); slot = Math.max(slot, Date.now() + 61000 - Date.now() % 60000); continue
+      }
+      if (!r.ok) throw Error(r.status)
+      const c = compactMatch(await r.json()); if (!c || !c.pb.length) throw Error('пустой матч')
+      matches.get(job.t).set(c.id, c); dirty.add(job.t); ok++
+      if (ok % 50 === 0) { console.log(ok, 'готово, осталось', queue.length); flush() }
+    } catch { if (++job.tries < 2) queue.push(job); else { bad++; if (job.t !== cur.id) skip[job.m] = (skip[job.m] || 0) + 1 } }
+  }
+}
+await Promise.all([0, 1, 2, 3].map(worker))
+flush(); publish()
+console.log('Матчи: +' + ok, 'не удалось:', bad)

@@ -1,0 +1,6 @@
+node_modules/
+.vercel
+.claude/
+tools/cache/
+tools/*.log
+*.tmp

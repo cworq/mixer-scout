@@ -1,0 +1,10 @@
+{
+  "name": "mixer-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "collect": "node tools/collect.mjs",
+    "test": "node --test",
+    "dev": "node tools/serve.mjs"
+  }
+}

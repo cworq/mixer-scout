@@ -1,0 +1,59 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as C from '../public/js/core.js'
+const mk = () => ({id: 1, teams: ['A', 'B', 'C', 'D'].map((x, i) => ({id: x, name: x, cap: x + 0, players: [0, 1, 2, 3, 4].map(k => x + k)})),
+  games: [{m: 1, s: 'COMPLETE', w: 1, t: '2026-01-01', a: 'A', b: 'B'}, {m: 2, s: 'COMPLETE', w: 2, t: '2026-01-02', a: 'C', b: 'A'}, {m: null, s: 'PENDING', w: 0, t: '2026-01-03', a: 'B', b: 'C'}], parts: []})
+test('steamIdOf достаёт account id из ссылки на аватар', () => {
+  assert.equal(C.steamIdOf('https://x/avatars/76561198147389464.jpg?X=1'), 187123736)
+  assert.equal(C.steamIdOf(null), null)
+})
+test('упаковка снимка обратима', () => {
+  const t = mk(); t.parts = [{id: 'A0', st: 'ACTIVE', bid: 41.5, q: null, cap: true, w: 2, l: 0, earn: 20, team: 'A'}]
+  const pl = Object.fromEntries(t.teams.flatMap(x => x.players).map(id => [id, {n: id, r: 7000, roles: []}]))
+  const u = C.unpackBase(JSON.parse(JSON.stringify(C.packBase([t], pl))))
+  assert.deepEqual(u.tours[0].teams[0].players, t.teams[0].players)
+  assert.equal(u.tours[0].teams[0].cap, 'A0'); assert.equal(u.tours[0].games[1].b, 'A')
+  assert.equal(u.tours[0].parts[0].team, 'A'); assert.equal(u.players.get('A0').r, 7000)
+})
+test('победы, Эло и вероятность согласованы', () => {
+  const t = mk(), pl = new Map(t.teams.flatMap(x => x.players).map(id => [id, {r: 7000}]))
+  assert.deepEqual([C.records(t).get('A').w, C.records(t).get('B').l], [2, 1])
+  const {elo} = C.buildElo([t]); assert.ok(elo.get('A0') > 0 && elo.get('B0') < 0)
+  const S = C.strengths(t, pl, elo), p = C.winProb(S, 'A', 'B')
+  assert.ok(p > .5); assert.ok(Math.abs(p + C.winProb(S, 'B', 'A') - 1) < 1e-9)
+  const sim = C.simulate(t, S, 500), sum = k => [...sim.values()].reduce((s, x) => s + x[k], 0)
+  assert.ok(Math.abs(sum('top1') - 1) < 1e-9); assert.ok(Math.abs(sum('top3') - 3) < 1e-9); assert.ok(Math.abs(sum('wins') - 3) < 1e-9)
+})
+test('сторона драфта определяется по победителю', () => {
+  assert.deepEqual(C.linkDraft({a: 'A', b: 'B', w: 1}, {rw: 0}).sideOf, {A: 1, B: 0})
+  assert.deepEqual(C.linkDraft({a: 'A', b: 'B', w: 2}, {rw: 0}).sideOf, {A: 0, B: 1})
+})
+test('план банов ставит сыгранного и побеждающего героя выше', () => {
+  const d = (h, rw) => ({rw, pb: [], p: [{a: 5, s: 0, h, k: 1, d: 1, as: 1}]})
+  const plan = C.banPlan([{acc: 5}], [d(1, 1), d(1, 1), d(1, 1), d(1, 1), d(2, 0), d(2, 0), d(2, 0), d(2, 0), d(3, 1)])
+  assert.equal(plan[0].h, 1); assert.ok(!plan.some(x => x.h === 3))
+})
+test('редукцион: порог, время до цены, доход', () => {
+  assert.equal(C.cutoff(Array.from({length: 130}, (_, i) => ({bid: 200 - i}))), 81)
+  assert.equal(C.cutoff([{bid: 1}]), null)
+  assert.ok(Math.abs(C.minutesTo(100, 91, .009) - 1000) < 1e-6); assert.equal(C.minutesTo(10, 20, .009), 0)
+  // #8: первое место, 19-4, API показывает 310 $
+  assert.equal(C.payout(19, 23, 0, 1, {winPrize: '10.00', losePrize: '5.00', team1Prize: '500.00'}), 310)
+})
+test('драфт капитанов: порядок, полнота, вероятности, уже сделанные пики', () => {
+  const caps = Array.from({length: 24}, (_, i) => ({id: 'c' + i, r: 8000 - i * 100, roles: ['CARRY']})), pool = Array.from({length: 96}, (_, i) => ({id: 'p' + i, r: 9000 - i * 50, roles: ['MIDLANER']}))
+  const o = C.draftOrder(caps); assert.equal(o.length, 96); assert.equal(o[0].id, 'c23'); assert.equal(o[23].id, 'c0'); assert.equal(o[24].id, 'c0'); assert.equal(o[95].id, 'c23')
+  const s = C.simulateDraft({captains: caps, pool, runs: 80, done: ['p5']})
+  for (const x of s.values()) assert.ok(Math.abs(x.by.reduce((a, b) => a + b.p, 0) - 1) < 1e-9)
+  assert.equal(s.get('p5').by[0].id, 'c23'); assert.equal(s.get('p5').by[0].p, 1)
+  assert.ok(s.get('p0').turn < s.get('p90').turn)
+})
+test('Эло берёт настоящую пятёрку матча, а не нынешний состав', () => {
+  const t = mk(); t.games = [{...t.games[0], la: ['z0', 'z1', 'z2'], lb: ['B0', 'B1', 'B2']}]
+  const {elo} = C.buildElo([t]); assert.ok(elo.get('z0') > 0); assert.equal(elo.has('A0'), false)
+})
+test('герои игрока: прошлое и текущий турнир складываются', () => {
+  const past = {5: [[1, 10, 6, 1, 1, 1, 2, 1, 4, 3]]}, now = [{rw: 1, pb: [], p: [{a: 5, s: 0, h: 1, k: 1, d: 1, as: 1}]}]
+  const [x] = C.playerHeroes(now, 5, past); assert.deepEqual([x.n, x.w, x.sn, x.sw], [11, 7, 4, 3])
+  assert.equal(C.playerHeroes(now, 5, past, true)[0].n, 3)
+})
