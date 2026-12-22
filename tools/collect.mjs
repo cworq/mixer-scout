@@ -113,7 +113,8 @@ async function worker() {
         queue.unshift(job); slot = Math.max(slot, Date.now() + 61000 - Date.now() % 60000); continue
       }
       if (!r.ok) throw Object.assign(Error('ответ ' + r.status), {gone: r.status === 404})
-      const c = compactMatch(await r.json()); if (!c || !c.pb.length) throw Object.assign(Error('пустой матч'), {gone: true})
+      const c = compactMatch(await r.json()); // Без списка банов прошлый матч всё равно годится: герои и счёт игроков в нём есть.
+      if (!c || !c.p.every(p => p.h) || (job.t === cur.id && !c.pb.length)) throw Object.assign(Error('пустой матч'), {gone: true})
       matches.get(job.t).set(c.id, c); dirty.add(job.t); ok++
       if (ok % 50 === 0) { console.log(ok, 'готово, осталось', queue.length); flush() }
     } catch (e) { if (++job.tries < 2) queue.push(job); else { bad++; const why = e.cause?.code || e.message; errors[why] = (errors[why] || 0) + 1; if (e.gone && job.t !== cur.id) skip[job.m] = (skip[job.m] || 0) + 1 } }
