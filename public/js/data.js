@@ -6,7 +6,7 @@ export async function gql(query) {
   const r = await fetch('https://api.mixer-cup.gg', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({query}), signal: AbortSignal.timeout(25000)})
   const j = await r.json(); if (!r.ok || j.errors) throw Error('api'); return j.data
 }
-const file = async (f, o) => { const r = await fetch('data/' + f, o); if (!r.ok) throw Error(f); return r.json() }
+const file = async (f, o) => { const r = await fetch('data/' + f + '?2', o); if (!r.ok) throw Error(f); return r.json() }
 
 export async function loadBase() {
   const [base, heroes] = await Promise.all([file('base.json').then(unpackBase), file('heroes.json')])
@@ -24,7 +24,7 @@ export async function loadDrafts() {
 }
 // Игры прошлых турниров: только для страницы игрока, грузим по запросу.
 let histJob = null
-export const loadHist = () => histJob ??= file('hist.json').then(h => { addHist(db.tours, h, db.ids); db.hist = true }, e => { histJob = null; throw e })
+export const loadHist = () => histJob ??= file('hist.json').then(h => { addHist(db.tours, h); db.hist = true }, e => { histJob = null; throw e })
 export const loadWards = id => file(`wards/${id}.json`, {cache: 'no-cache'}).then(x => { db.wards.set(id, {...x, at: Date.now()}) }, () => { db.wards.set(id, {who: [], games: [], at: Date.now()}) })
 // Снимок вардов плюс матчи, сыгранные после него.
 export function wardsFor(id) {

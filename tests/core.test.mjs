@@ -110,3 +110,10 @@ test('стороны берутся из матча, а не из журнала
   assert.deepEqual(C.common([t], 'a', 'f').map(x => [x.same, x.won]), [[false, true]])
   assert.deepEqual(C.mates([t], 'a').find(x => x.id === 'f'), {id: 'f', with: [0, 0], vs: [1, 0]})
 })
+
+test('история игр не зависит от порядка игроков в основном файле', () => {
+  const ten = [...'abcdefghij'], g = {w: 1, m: '7', t: '2026-09-10T10:00:00Z', a: 'A', b: 'B', la: ten.slice(0, 5), lb: ten.slice(5)}, teams = [{id: 'A'}, {id: 'B'}]
+  const h = JSON.parse(JSON.stringify(C.packHist([{id: 1, teams, games: [g]}], {}, 2))), tours = [{id: 1, teams, games: []}]
+  C.addHist(tours, h)
+  assert.deepEqual([tours[0].games[0].la, tours[0].games[0].lb, tours[0].games[0].m], [g.la, g.lb, '7'])
+})

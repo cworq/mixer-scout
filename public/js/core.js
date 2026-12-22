@@ -38,12 +38,14 @@ export function packBase(full, players, curId, elo = new Map()) {
     })}
 }
 export function packHist(full, players, curId) {
-  const pi = new Map(Object.keys(players).map((id, i) => [id, i])), at = p => pi.get(p) ?? -1
-  return Object.fromEntries(full.filter(t => t.id !== curId).map(t => [t.id, t.games.filter(g => g.w && !g.wo && g.la?.length > 2 && g.lb?.length > 2).map(g => [g.w, g.t, t.teams.findIndex(x => x.id === g.a), t.teams.findIndex(x => x.id === g.b), g.la.map(at), g.lb.map(at), g.m])]))
+  // Свой список игроков: файл не должен зависеть от порядка людей в base.json, иначе после обновления номера съедут.
+  const pi = new Map(), at = p => pi.get(p) ?? (pi.set(p, pi.size), pi.size - 1)
+  const games = Object.fromEntries(full.filter(t => t.id !== curId).map(t => [t.id, t.games.filter(g => g.w && !g.wo && g.la?.length > 2 && g.lb?.length > 2).map(g => [g.w, g.t, t.teams.findIndex(x => x.id === g.a), t.teams.findIndex(x => x.id === g.b), g.la.map(at), g.lb.map(at), g.m])]))
+  return {ids: [...pi.keys()], games}
 }
 // Возвращает прошлым турнирам их игры.
-export function addHist(tours, hist, ids) {
-  for (const t of tours) if (hist[t.id]) t.games = hist[t.id].map(g => ({w: g[0], t: g[1], a: t.teams[g[2]]?.id, b: t.teams[g[3]]?.id, la: g[4].map(i => ids[i]).filter(Boolean), lb: g[5].map(i => ids[i]).filter(Boolean), m: g[6]}))
+export function addHist(tours, {ids, games}) {
+  for (const t of tours) if (games[t.id]) t.games = games[t.id].map(g => ({w: g[0], t: g[1], a: t.teams[g[2]]?.id, b: t.teams[g[3]]?.id, la: g[4].map(i => ids[i]).filter(Boolean), lb: g[5].map(i => ids[i]).filter(Boolean), m: g[6]}))
 }
 export function unpackBase(b) {
   const ids = b.players.map(p => p[0])

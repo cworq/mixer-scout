@@ -2,7 +2,7 @@
 import fs from 'node:fs'
 import * as C from '../public/js/core.js'
 const read = f => JSON.parse(fs.readFileSync(new URL('../public/data/' + f, import.meta.url))), {players, tours, ids} = C.unpackBase(read('base.json'))
-C.addHist(tours, read('hist.json'), ids)
+C.addHist(tours, read('hist.json'))
 const done = tours.filter(t => t.status === 'COMPLETE' && t.teams.length === 24)
 for (const cut of [70, 120, 190]) {
   const bins = {}; let brier = 0, base = 0, n = 0
