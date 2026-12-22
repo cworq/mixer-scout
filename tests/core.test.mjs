@@ -117,3 +117,27 @@ test('история игр не зависит от порядка игроко
   C.addHist(tours, h)
   assert.deepEqual([tours[0].games[0].la, tours[0].games[0].lb, tours[0].games[0].m], [g.la, g.lb, '7'])
 })
+
+// ---------- журнал выплат, замены, чужие аккаунты ----------
+const ten = (acc, a = 0) => ({p: acc.map((x, i) => ({a: x, s: (i < 5 ? a : 1 - a), h: i + 1}))})
+const five = p => [1, 2, 3, 4, 5].map(i => p + i)
+const cup = (la, lb, parts) => ({id: 1, kind: 'super', teams: [], parts: parts || [...la, ...lb].map((id, i) => ({id, n: id, acc: i + 100, w: 0, l: 0, earn: 0})), games: [{id: 'g', m: 9, w: 1, a: 'A', b: 'B', la, lb}]})
+test('журнал выплат задаёт стороны и призы', () => {
+  const t = cup(five('b'), five('a')); delete t.games[0].la
+  C.setLedger(t, [...five('a').map(p => ['GAME_WIN', 'g', p, '10']), ...five('b').map(p => ['GAME_LOOSE', 'g', p, '5']), ['TOURNAMENT_GOLD', null, 'a1', '500']])
+  assert.deepEqual(t.games[0].la, five('a')); assert.deepEqual(t.games[0].lb, five('b')); assert.equal(t.parts.find(p => p.id === 'a1').pz, 500)
+})
+test('вместо «Замены капитана» в игру попадает тот, кто играл', () => {
+  const t = cup(five('a'), five('b')); Object.assign(t.parts[0], {n: 'Замена капитана команды X', acc: null})
+  const m = {id: '9', ...ten([777, 101, 102, 103, 104, 105, 106, 107, 108, 109])}
+  C.settle(t, new Map([['9', m]]), new Map([[777, 'guest']]), () => 0)
+  assert.equal(t.games[0].la[0], 'guest'); assert.equal(t.parts.find(p => p.id === 'guest').sub, 1)
+})
+test('чужой аккаунт записывается на того, кто за ним сидел', () => {
+  const t = cup(five('a'), five('b')), m = {id: '9', ...ten([555, 101, 102, 103, 104, 105, 106, 107, 108, 109])}
+  assert.equal(C.settle(t, new Map([['9', m]]), new Map(), id => id === 'a1' ? 100 : 0).get('9').p[0].a, 100)
+})
+test('после последней игры шансы равны итоговым местам', () => {
+  const t = {status: 'COMPLETE', teams: ['A', 'B', 'C', 'D'].map((id, i) => ({id, place: [2, 1, 3, 4][i]})), games: [{w: 1, a: 'A', b: 'C', s: 'COMPLETE'}, {w: 1, a: 'B', b: 'D', s: 'COMPLETE'}]}, r = C.simulate(t, new Map(t.teams.map(x => [x.id, {s: 0}])))
+  assert.equal(r.get('B').top1, 1); assert.equal(r.get('A').top1, 0); assert.equal(r.get('D').top3, 0)
+})

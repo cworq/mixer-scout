@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {compactMatch, steamIdOf, packBase, packHist, buildElo, wardsOf, teamWards, allWards, NEW_MAP, setLineups, fixParts, fixSides, inferAcc} from '../public/js/core.js'
+import {compactMatch, steamIdOf, packBase, packHist, buildElo, wardsOf, teamWards, allWards, NEW_MAP, setLineups, fixParts, fixSides, inferAcc, setLedger, settle, isStub} from '../public/js/core.js'
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const storeDir = path.join(root, 'store'), out = path.join(root, 'public/data')
 fs.mkdirSync(storeDir, {recursive: true}); fs.mkdirSync(out, {recursive: true})
@@ -24,35 +24,46 @@ const SOURCES = [{key: '', api: MAIN}, {key: 'pari-', api: 'https://prod-pari-ap
 
 async function loadTour(src, t) {
   const id = src.key ? src.key + t.id : t.id, file = S(`tour-${id}.json`), old = read(file)
-  if (t.status === 'COMPLETE' && old?.status === 'COMPLETE' && old.v === 2) return old
+  // Законченный турнир перечитываем ещё неделю: места, призы и счёт могут поправить.
+  if (t.status === 'COMPLETE' && old?.status === 'COMPLETE' && old.v === 3 && Date.now() - Date.parse(t.endTime || t.startTime) > 7 * 864e5) return old
   const f = `filters:{tournamentId:${t.id}}`
   const d = await gql(src.api, `{
     teams(first:200 ${f}){items{id name captainId place players{id}}}
     games(first:2000 ${f}){items{id matchId status result startTime plannedTime isWalkover team1{id} team2{id}}}
     tournamentEvents(first:2000 filters:{tournamentId:${t.id} type:[PICK_PLAYER,PLAYER_IN,CAPTAIN_IN,PLAYER_OFF,CAPTAIN_OFF]}){items{type createdAt team{id} user{id}}}
     participantList(tournamentId:${t.id} first:2000){items{status bidSize queuePosition isCaptain totalMapWins totalMapLosses earnedOnTournament team{id} player{id nickname proName rating leaderboardRank steamAvatar win lose preferredRoles}}}}`)
-  const tour = {...t, v: 2, id, ...(src.kind && {kind: src.kind}),
+  const tour = {...t, v: 3, id, ...(src.kind && {kind: src.kind}),
     teams: d.teams.items.map(x => ({id: x.id, name: x.name, cap: x.captainId, place: x.place, players: x.players.map(p => p.id)})),
     games: d.games.items.filter(g => g.team1 && g.team2 && g.result !== 'CANCELED').map(g => ({id: g.id, m: g.matchId, s: g.status, w: g.result === 'WIN1' ? 1 : g.result === 'WIN2' ? 2 : 0, t: g.startTime || g.plannedTime, wo: g.isWalkover, a: g.team1.id, b: g.team2.id})),
     parts: d.participantList.items.filter(p => p.player).map(p => ({id: p.player.id, st: p.status, bid: Number(p.bidSize), q: p.queuePosition, cap: p.isCaptain, w: p.totalMapWins, l: p.totalMapLosses, earn: Number(p.earnedOnTournament), team: p.team?.id || null,
       n: p.player.nickname, pro: p.player.proName, r: p.player.rating, lb: p.player.leaderboardRank, acc: steamIdOf(p.player.steamAvatar), win: p.player.win, lose: p.player.lose, roles: p.player.preferredRoles || []}))}
   tour.moves = d.tournamentEvents.items.filter(e => e.team && e.user).map(e => [e.user.id, e.team.id, /_OFF$/.test(e.type) ? 0 : e.createdAt])
+  // Обрезанный ответ не должен затереть хорошие данные.
+  if (['ACTIVE', 'COMPLETE'].includes(t.status) && (!tour.teams.length || !tour.parts.length || tour.games.length < (old?.games.length || 0) * 0.9)) { if (old?.teams.length && old.parts.length) { console.log('Неполный ответ, оставляю прежнее:', id); return old } throw Error('Неполный ответ по турниру ' + id) }
+  if (!tour.games.length) return tour
+  const rows = []
+  for (let o = 0; ; o += 4000) { const {prizes: {items}} = await gql(src.api, `{prizes(first:4000 offset:${o} ${f} sort:CREATED_DESC){items{type gameId userId prizeAmount}}}`); rows.push(...items.map(x => [x.type, x.gameId, x.userId, x.prizeAmount])); if (items.length < 4000) break }
+  // В списке участников иногда нет человека, который играл и получил выплату.
+  const have = new Set(tour.parts.map(p => p.id)), extra = new Map()
+  for (const [type, , u, sum] of rows) if (u && !have.has(u) && /^(GAME|TOURNAMENT)_/.test(type)) extra.set(u, (extra.get(u) || 0) + Number(sum))
+  for (const [u, sum] of extra) { const {player: p} = await gql(src.api, `{player(id:"${u}"){id nickname proName rating leaderboardRank steamAvatar win lose preferredRoles}}`); if (p) tour.parts.push({id: u, st: 'ACTIVE', bid: 0, q: null, cap: false, w: 0, l: 0, earn: sum, team: null, n: p.nickname, pro: p.proName, r: p.rating, lb: p.leaderboardRank, acc: steamIdOf(p.steamAvatar), win: p.win, lose: p.lose, roles: p.preferredRoles || []}) }
+  setLedger(tour, rows)
   return tour
 }
 // Официальные составы: кто сыграл в каждой игре. Листаем от новых к старым, пока не найдём все нужные игры.
 async function addLineups(src, tours) {
-  const need = new Set(tours.flatMap(t => t.games.filter(g => g.w && !g.la).map(g => g.id))), lineup = new Map(); if (!need.size) return
+  const need = new Set(tours.filter(t => !t.tried).flatMap(t => t.games.filter(g => g.w && !g.la).map(g => g.id))), lineup = new Map(); if (!need.size) return
   for (let o = 0, total = 1; o < total && [...need].some(id => !(lineup.get(id)?.length >= 10)); o += 4000) {
     const pages = await Promise.all([0, 1000, 2000, 3000].map(k => gql(src.api, `{gameUserStats(first:1000 offset:${o + k} sort:CREATED_DESC){pageInfo{total} items{gameId userId}}}`)))
     total = pages[0].gameUserStats.pageInfo.total
     for (const p of pages) for (const {gameId, userId} of p.gameUserStats.items) { const x = lineup.get(gameId) || lineup.set(gameId, []).get(gameId); if (!x.includes(userId)) x.push(userId) }
   }
-  for (const t of tours) if (t.games.some(g => need.has(g.id))) { setLineups(t, lineup, t.moves); if (t.status === 'COMPLETE') save(S(`tour-${t.id}.json`), t) }
+  for (const t of tours) { if (t.games.some(g => need.has(g.id))) setLineups(t, lineup, t.moves); if (t.status === 'COMPLETE') t.tried = 1 }
 }
 const TF = 'id name status applicationTime seedTime startTime endTime maxBid winPrize losePrize team1Prize team2Prize team3Prize gamesCompleted gamesTotal participantCount'
 const lists = await Promise.all(SOURCES.map(async src => {
   try { const d = await gql(src.api, `{tournaments(first:100){items{${TF}}}}`); const res = []
-    for (let i = 0; i < d.tournaments.items.length; i += 4) res.push(...await Promise.all(d.tournaments.items.slice(i, i + 4).map(t => loadTour(src, t)))); await addLineups(src, res); return res
+    for (let i = 0; i < d.tournaments.items.length; i += 4) res.push(...await Promise.all(d.tournaments.items.slice(i, i + 4).map(t => loadTour(src, t)))); await addLineups(src, res); for (const t of res) if (t.status === 'COMPLETE') save(S(`tour-${t.id}.json`), t); return res
   } catch (e) { // архивный источник может однажды закрыться, тогда берём сохранённое
     if (!src.key) throw e
     console.log(src.key, 'недоступен, беру сохранённое'); return fs.readdirSync(storeDir).filter(f => f.startsWith('tour-' + src.key)).map(f => read(S(f)))
@@ -61,13 +72,18 @@ const lists = await Promise.all(SOURCES.map(async src => {
 const full = lists.flat().sort((a, b) => Date.parse(b.startTime) - Date.parse(a.startTime))
 console.log('Турниров:', full.length, 'игр:', full.reduce((s, t) => s + t.games.length, 0))
 
-// Один человек на разных площадках имеет разные id. Сводим по Steam к id основного сайта.
 const matches = new Map(full.map(t => [t.id, new Map((read(S(`matches-${t.id}.json`), [])).map(m => [m.id, m]))]))
-for (const t of full) if (t.kind) { const found = inferAcc(t, matches.get(t.id)); for (const p of t.parts) if (!p.acc && found.has(p.id)) p.acc = found.get(p.id) }
+// Один человек на разных площадках имеет разные id. Сводим по Steam к id основного сайта.
+for (const t of full) { fixSides(t, matches.get(t.id)); const found = inferAcc(t, matches.get(t.id)); for (const p of t.parts) if (!p.acc && found.has(p.id)) { p.acc = found.get(p.id); p.guess = 1 } }
+// Один Steam, один человек: берём id основного сайта, сначала тот, где есть ник. full идёт от новых к старым.
 const byAcc = new Map()
-for (const t of full) if (!t.kind) for (const p of t.parts) if (p.acc && !byAcc.has(p.acc)) byAcc.set(p.acc, p.id)
-for (const t of full) if (t.kind) for (const p of t.parts) if (p.acc && !byAcc.has(p.acc)) byAcc.set(p.acc, p.id)
-for (const t of full) if (t.kind) { const map = new Map(t.parts.map(p => [p.id, byAcc.get(p.acc) || p.id])); t.parts.forEach(p => { p.id = map.get(p.id) }); t.games.forEach(g => { if (g.la) { g.la = g.la.map(i => map.get(i) || i); g.lb = g.lb.map(i => map.get(i) || i) } }); t.teams.forEach(x => { x.players = x.players.map(i => map.get(i) || i); x.cap = map.get(x.cap) || x.cap }) }
+for (const ok of [p => p.n, () => true]) for (const kind of [false, true]) for (const t of full) if (!!t.kind === kind) for (const p of t.parts) if (p.acc && !isStub(p) && ok(p) && !byAcc.has(p.acc)) byAcc.set(p.acc, p.id)
+for (const t of full) {
+  const map = new Map(t.parts.filter(p => !isStub(p)).map(p => [p.id, byAcc.get(p.acc) || p.id])), id = i => map.get(i) || i, seen = new Map()
+  for (const g of t.games) if (g.la) { g.la = g.la.map(id); g.lb = g.lb.map(id) }
+  for (const x of t.teams) { x.players = x.players.map(id); x.cap = id(x.cap) }
+  t.parts = t.parts.filter(p => { p.id = id(p.id); const o = seen.get(p.id); if (!o) { seen.set(p.id, p); return true } if (p.earn + p.w + p.l > o.earn + o.w + o.l) { const {...c} = p; Object.assign(o, c) } return false })
+}
 
 const cur = full.find(t => !t.kind && t.status === 'ACTIVE') || full.find(t => !t.kind && t.games.length)
 const red = full.find(t => !t.kind && ['REDUCTION', 'SEED'].includes(t.status))
@@ -82,23 +98,24 @@ save(O('heroes.json'), await (async () => { try { const h = await (await fetch('
 
 function publish() {
   const players = {}
-  for (const k of [false, true]) for (const t of full) if (!!t.kind === k) for (const p of t.parts) { const x = players[p.id] ??= {n: p.n, pro: p.pro, r: p.r, lb: p.lb, acc: p.acc, win: p.win, lose: p.lose, roles: p.roles}; x.acc ||= p.acc }
-  for (const t of full) { fixSides(t, matches.get(t.id)); fixParts(t) }
+  for (const k of [false, true]) for (const t of full) if (!!t.kind === k) for (const p of t.parts) if (!isStub(p) && !p.add) { const x = players[p.id] ??= {n: p.n, pro: p.pro, r: p.r, lb: p.lb, acc: p.acc, win: p.win, lose: p.lose, roles: p.roles, guess: p.acc && p.guess}; x.n ||= p.n; if (!x.acc || (x.guess && p.acc && !p.guess)) { x.acc = p.acc; x.guess = p.guess } }
+  const alts = new Map(), clean = new Map()
+  for (const t of full) { fixSides(t, matches.get(t.id)); clean.set(t.id, settle(t, matches.get(t.id), byAcc, i => players[i]?.acc, alts)); fixParts(t) }
   // Если кроме времени ничего не изменилось, файл не трогаем: незачем зря выкладывать сайт заново.
-  const base = {...packBase(full, players, cur.id, buildElo(full.filter(t => t !== cur)).elo), excl: cur.id}, was = read(O('base.json'))
+  const base = {...packBase(full, players, cur.id, buildElo(full.filter(t => t !== cur)).elo), excl: cur.id, alts: [...alts].flatMap(([a, v]) => { const [x, y] = [...v].sort((p, q) => q[1] - p[1]); return !byAcc.has(a) && x[1] >= 3 && !y && players[x[0]]?.acc ? [[a, players[x[0]].acc]] : [] })}, was = read(O('base.json'))
   if (JSON.stringify({...base, at: 0}) !== JSON.stringify({...was, at: 0})) save(O('base.json'), base)
   save(O('hist.json'), packHist(full, players, cur.id))
-  save(O(`drafts-${cur.id}.json`), [...matches.get(cur.id).values()].map(({w, ...m}) => m))
+  save(O(`drafts-${cur.id}.json`), [...clean.get(cur.id).values()].map(({w, ...m}) => m))
   // Варды: по файлу на команду, чтобы страница открывалась быстро.
-  const wd = O('wards'), seen = [...matches.values()].flatMap(l => [...l.values()]).filter(m => m.w && m.t > NEW_MAP), names = new Set(['all.json'])
+  const wd = O('wards'), seen = [...clean.values()].flatMap(l => [...l.values()]).filter(m => m.w && m.t > NEW_MAP), names = new Set(['all.json'])
   fs.mkdirSync(wd, {recursive: true})
   for (const t of cur.teams) { names.add(t.id + '.json'); save(path.join(wd, t.id + '.json'), teamWards(cur, seen, t, i => players[i]?.acc)) }
-  save(path.join(wd, 'all.json'), allWards(seen.filter(m => matches.get(cur.id).has(m.id))))
+  save(path.join(wd, 'all.json'), allWards(seen.filter(m => clean.get(cur.id).has(m.id))))
   for (const f of fs.readdirSync(wd)) if (!names.has(f)) fs.unlinkSync(path.join(wd, f))
   for (const f of fs.readdirSync(out)) if (/^drafts-/.test(f) && f !== `drafts-${cur.id}.json`) fs.unlinkSync(O(f))
   // Герои каждого игрока по всем турнирам, кроме текущего (его сайт считает вживую).
   const agg = {}, fresh = Date.now() / 1000 - 90 * 86400
-  for (const t of full) if (t.id !== cur.id) for (const m of matches.get(t.id).values()) for (const p of m.p) if (p.a) {
+  for (const t of full) if (t.id !== cur.id) for (const m of clean.get(t.id).values()) for (const p of m.p) if (p.a) {
     const x = (agg[p.a] ??= {})[p.h] ??= [0, 0, 0, 0, 0, 0, 0, 0, 0], won = (p.s === 0) === (m.rw === 1) ? 1 : 0
     x[0]++; x[1] += won; x[2] += p.k; x[3] += p.d; x[4] += p.as
     if (m.t > fresh) { x[5]++; x[6] += won }

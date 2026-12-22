@@ -28,18 +28,18 @@ export function wardsOf(m) {
 export function packBase(full, players, curId, elo = new Map()) {
   const ids = Object.keys(players), pi = new Map(ids.map((id, i) => [id, i]))
   return {at: Date.now(),
-    players: ids.map(id => { const p = players[id]; return [id, p.n, p.pro, p.r, p.lb, p.acc, p.win, p.lose, p.roles, Math.round((elo.get(id) || 0) * 10) / 10] }),
+    players: ids.map(id => { const p = players[id]; return [id, p.n, p.pro, p.r, p.lb, p.acc, p.win, p.lose, p.roles, Math.round((elo.get(id) || 0) * 10) / 10, ...(p.guess ? [1] : [])] }),
     tours: full.map(({teams, games, parts, moves, v, ...t}) => {
       const ti = new Map(teams.map((x, i) => [x.id, i]))
       return {...t,
         teams: teams.map(x => [x.id, x.name, pi.get(x.cap) ?? -1, x.place, x.players.map(p => pi.get(p) ?? -1)]),
         games: (t.kind || t.id !== curId ? [] : games).map(g => [g.m, g.s, g.w, g.t, g.wo ? 1 : 0, ti.get(g.a), ti.get(g.b), ...(g.la ? [g.la.map(p => pi.get(p) ?? -1), g.lb.map(p => pi.get(p) ?? -1)] : [])]),
-        parts: parts.map(p => [pi.get(p.id), p.st, p.bid, p.q, p.cap ? 1 : 0, p.w, p.l, p.earn, p.team ? ti.get(p.team) ?? -1 : -1, p.nb || 0])}
+        parts: parts.filter(p => pi.has(p.id)).map(p => [pi.get(p.id), p.st, p.bid, p.q, p.cap ? 1 : 0, p.w, p.l, p.earn, p.team ? ti.get(p.team) ?? -1 : -1, p.nb || 0, p.pz ?? null, p.sub || 0])}
     })}
 }
 export function packHist(full, players, curId) {
   // Свой список игроков: файл не должен зависеть от порядка людей в base.json, иначе после обновления номера съедут.
-  const pi = new Map(), at = p => pi.get(p) ?? (pi.set(p, pi.size), pi.size - 1)
+  const pi = new Map(), at = x => { const p = players[x] === undefined && Object.keys(players).length ? '?' : x; return pi.get(p) ?? (pi.set(p, pi.size), pi.size - 1) } // «?»: кто играл, неизвестно
   const games = Object.fromEntries(full.filter(t => t.id !== curId).map(t => [t.id, t.games.filter(g => g.w && !g.wo && g.la?.length > 2 && g.lb?.length > 2).map(g => [g.w, g.t, t.teams.findIndex(x => x.id === g.a), t.teams.findIndex(x => x.id === g.b), g.la.map(at), g.lb.map(at), g.m])]))
   return {ids: [...pi.keys()], games}
 }
@@ -49,12 +49,12 @@ export function addHist(tours, {ids, games}) {
 }
 export function unpackBase(b) {
   const ids = b.players.map(p => p[0])
-  const players = new Map(b.players.map(p => [p[0], {id: p[0], n: p[1], pro: p[2], r: p[3], lb: p[4], acc: p[5], win: p[6], lose: p[7], roles: p[8] || []}])), elo = new Map(b.players.map(p => [p[0], p[9] || 0]))
+  const players = new Map(b.players.map(p => [p[0], {id: p[0], n: p[1], pro: p[2], r: p[3], lb: p[4], acc: p[5], win: p[6], lose: p[7], roles: p[8] || [], guess: !!p[10]}])), elo = new Map(b.players.map(p => [p[0], p[9] || 0]))
   const tours = b.tours.map(t => ({...t,
     teams: t.teams.map(x => ({id: x[0], name: x[1], cap: ids[x[2]], place: x[3], players: x[4].map(i => ids[i]).filter(Boolean)})),
     games: t.games.map(g => ({m: g[0], s: g[1], w: g[2], t: g[3], wo: !!g[4], a: t.teams[g[5]]?.[0], b: t.teams[g[6]]?.[0], ...(g[7] && {la: g[7].map(i => ids[i]).filter(Boolean), lb: g[8].map(i => ids[i]).filter(Boolean)})})).filter(g => g.a && g.b),
-    parts: t.parts.map(p => ({id: ids[p[0]], st: p[1], bid: p[2], q: p[3], cap: !!p[4], w: p[5], l: p[6], earn: p[7], team: t.teams[p[8]]?.[0] || null, nb: p[9] || 0}))}))
-  return {at: b.at, excl: b.excl, players, tours, elo, ids}
+    parts: t.parts.map(p => ({id: ids[p[0]], st: p[1], bid: p[2], q: p[3], cap: !!p[4], w: p[5], l: p[6], earn: p[7], team: t.teams[p[8]]?.[0] || null, nb: p[9] || 0, pz: p[10] ?? undefined, sub: p[11] || 0}))}))
+  return {at: b.at, excl: b.excl, alts: b.alts || [], players, tours, elo, ids}
 }
 
 // ---------- модель силы ----------
@@ -97,13 +97,18 @@ export function strengths(tour, players, elo) {
 export const winProb = (S, a, b) => sigmoid((S.get(a)?.s || 0) - (S.get(b)?.s || 0))
 
 // Доигрываем турнир много раз. Шум силы отражает, что силу команды мы знаем неточно.
+const finalOrder = (tour, w) => tour.teams.map((t, i) => [t.id, t.place || 99, w[i]]).sort((a, b) => a[1] - b[1] || b[2] - a[2]).map(x => x[0])
 export function simulate(tour, S, runs = 4000, rnd = Math.random) {
   const ids = tour.teams.map(t => t.id), ix = new Map(ids.map((id, i) => [id, i])), n = ids.length
   const base = new Float64Array(n), left = []
   for (const g of tour.games) {
+    if (!ix.has(g.a) || !ix.has(g.b)) continue
     if (g.w) base[ix.get(g.w === 1 ? g.a : g.b)]++
     else if (g.s !== 'COMPLETE') left.push([ix.get(g.a), ix.get(g.b)])
   }
+  // Всё сыграно: места уже известны, гадать нечего.
+  if (!left.length && n) { const done = finalOrder(tour, base), at = new Map(done.map((id, i) => [id, i])); return new Map(ids.map((id, i) => [id, {top1: +(at.get(id) === 0), top3: +(at.get(id) < 3), wins: base[i]}])) }
+  if (n < 3) return new Map(ids.map((id, i) => [id, {top1: 0, top3: 0, wins: base[i]}]))
   const s0 = ids.map(id => S.get(id).s), top1 = Array(n).fill(0), top3 = Array(n).fill(0), wins = Array(n).fill(0)
   const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd())
   for (let k = 0; k < runs; k++) {
@@ -134,7 +139,7 @@ export function setLineups(t, lineup, moves) {
   for (const x of t.teams) { add(x.cap, x.id, 0); for (const p of x.players) if (!at.get(p)?.some(y => y[0] === x.id)) add(p, x.id, 0) }
   for (const p of t.parts) if (p.team && !at.get(p.id)?.some(y => y[0] === p.team)) add(p.id, p.team, 0)
   for (const g of t.games) {
-    const ten = lineup.get(g.id); if (!ten?.length) continue
+    const ten = lineup.get(g.id); if (!ten?.length || g.ok) continue
     const when = Date.parse(g.t) + 6e5, sides = {a: [], b: []}, unsure = []
     for (const p of ten) {
       const x = (at.get(p) || []).filter(y => y[0] === g.a || y[0] === g.b).sort((x, y) => y[1] - x[1]), one = x.find(y => y[1] <= when) || x[0]
@@ -146,26 +151,82 @@ export function setLineups(t, lineup, moves) {
   // Запись о замене иногда опаздывает, и выходит 6 на 4. Лишний тот, кто реже всех играл за эту команду.
   const seen = new Map(), key = (p, team) => p + team
   for (const g of t.games) if (g.la?.length === 5 && g.lb.length === 5) for (const [list, team] of [[g.la, g.a], [g.lb, g.b]]) for (const p of list) seen.set(key(p, team), (seen.get(key(p, team)) || 0) + 1)
-  for (const g of t.games) if (g.la && g.la.length + g.lb.length === 10) while (g.la.length !== 5) {
+  for (const g of t.games) if (g.la && !g.ok && g.la.length + g.lb.length === 10) while (g.la.length !== 5) {
     const [from, to, team, other] = g.la.length > 5 ? [g.la, g.lb, g.a, g.b] : [g.lb, g.la, g.b, g.a], n = p => (seen.get(key(p, team)) || 0) - (seen.get(key(p, other)) || 0)
     const p = from.reduce((x, y) => n(y) < n(x) ? y : x); from.splice(from.indexOf(p), 1); to.push(p)
   }
 }
-// У части участников супермиксеров нет ссылки на Steam. Узнаём её по матчам: один и тот же незнакомый аккаунт
-// должен быть почти во всех играх человека. Возвращает «id игрока → аккаунт».
+// Вместо вышедшего на замену Mixer Cup в супермиксерах пишет «Замена капитана команды …». Это не человек.
+export const isStub = p => /^замена капитана/i.test(p?.n || '')
+// Официальный журнал выплат: за каждую игру сказано, кому заплатили за победу, а кому за поражение, и кто взял призы.
+// rows: [[тип, id игры, id игрока, сумма]]. Составы отсюда точные, такие игры помечаем ok и больше не трогаем.
+export function setLedger(t, rows) {
+  const games = new Map(), prize = new Map()
+  for (const [type, game, user, sum] of rows) {
+    if (/^TOURNAMENT_/.test(type)) prize.set(user, (prize.get(user) || 0) + Number(sum))
+    else if (/^GAME_(WIN|LOOSE)$/.test(type)) { const x = games.get(game) || games.set(game, {w: new Set(), l: new Set()}).get(game); x[type === 'GAME_WIN' ? 'w' : 'l'].add(user) }
+  }
+  for (const g of t.games) {
+    const x = games.get(g.id); if (!g.w || x?.w.size !== 5 || x.l.size !== 5) continue
+    g.la = [...(g.w === 1 ? x.w : x.l)]; g.lb = [...(g.w === 1 ? x.l : x.w)]; g.ok = 1
+  }
+  for (const p of t.parts) p.pz = prize.get(p.id) || 0
+}
+const sidesOf = (g, m, acc) => {
+  // Где какая команда: по большинству известных аккаунтов.
+  const side = new Map(m.p.filter(p => p.a).map(p => [p.a, p.s])), n = [0, 0]
+  for (const p of g.la) { const s = side.get(acc(p)); if (s != null) n[s]++ }
+  for (const p of g.lb) { const s = side.get(acc(p)); if (s != null) n[1 - s]++ }
+  return n[0] === n[1] ? null : n[0] > n[1] ? 0 : 1
+}
+// Участник без ссылки на Steam: один и тот же незнакомый аккаунт на его стороне почти во всех играх.
 export function inferAcc(t, matches) {
-  const acc = new Map(t.parts.map(p => [p.id, p.acc])), taken = new Set([...acc.values()].filter(Boolean)), votes = new Map(), n = new Map(), out = new Map()
+  const acc = new Map(t.parts.map(p => [p.id, p.acc])), taken = new Set([...acc.values()].filter(Boolean)), stub = new Set(t.parts.filter(isStub).map(p => p.id)), votes = new Map(), n = new Map(), out = new Map()
   for (const g of t.games) {
     const m = g.la && matches.get(String(g.m)); if (m?.p.length !== 10) continue
-    const extra = m.p.filter(p => p.a && !taken.has(p.a)).map(p => p.a)
-    for (const id of [...g.la, ...g.lb]) if (!acc.get(id)) { n.set(id, (n.get(id) || 0) + 1); const v = votes.get(id) || votes.set(id, new Map()).get(id); for (const a of extra) v.set(a, (v.get(a) || 0) + 1) }
+    const a = sidesOf(g, m, p => acc.get(p)); if (a == null) continue
+    for (const [list, s] of [[g.la, a], [g.lb, 1 - a]]) {
+      const extra = m.p.filter(p => p.s === s && p.a && !taken.has(p.a)).map(p => p.a)
+      for (const id of list) if (!acc.get(id) && !stub.has(id)) { n.set(id, (n.get(id) || 0) + 1); const v = votes.get(id) || votes.set(id, new Map()).get(id); for (const x of extra) v.set(x, (v.get(x) || 0) + 1) }
+    }
   }
   for (const [id, v] of votes) {
     const [x, y] = [...v].sort((a, b) => b[1] - a[1]), all = n.get(id)
-    if (x && all >= 5 && x[1] >= all * 0.9 && (y?.[1] || 0) < x[1] * 0.8) out.set(id, x[0])
+    if (x && all >= 4 && x[1] >= all * 0.9 && (y?.[1] || 0) < x[1] * 0.8) out.set(id, x[0])
   }
   const count = new Map(); for (const a of out.values()) count.set(a, (count.get(a) || 0) + 1)
   return new Map([...out].filter(([, a]) => count.get(a) === 1))
+}
+// Кто на самом деле сидел за каждым аккаунтом. На замене вместо «Замены капитана» ставим настоящего игрока,
+// а игры с чужого аккаунта записываем на того, кто играл. who: аккаунт → id, main: id → его основной аккаунт.
+// Возвращает матчи, где аккаунты уже основные, и дополняет alts (чужой аккаунт → сколько раз кто с него играл).
+export function settle(t, matches, who, main, alts = new Map()) {
+  const acc = new Map(t.parts.map(p => [p.id, p.acc])), stub = new Set(t.parts.filter(isStub).map(p => p.id)), out = new Map(matches), jobs = []
+  for (const g of t.games) {
+    const m = g.la && matches.get(String(g.m)); if (m?.p.length !== 10) continue
+    const a = sidesOf(g, m, p => acc.get(p)); if (a == null) continue
+    const own = new Map()
+    for (const key of ['la', 'lb']) {
+      const s = key === 'la' ? a : 1 - a, there = new Set(m.p.filter(p => p.s === s && p.a).map(p => p.a))
+      const lost = []; for (const id of g[key]) there.has(acc.get(id)) ? (own.set(acc.get(id), id), there.delete(acc.get(id))) : lost.push(id)
+      const all = new Set([...g.la, ...g.lb]), stand = lost.filter(id => stub.has(id)), real = lost.filter(id => !stub.has(id))
+      // Замена: ровно одно место и ровно один знакомый аккаунт, которого нет в составе.
+      const guests = [...there].filter(x => who.has(x) && !all.has(who.get(x)))
+      if (stand.length === 1 && guests.length === 1 && (real.length === 0 || there.size > 1)) {
+        const id = who.get(guests[0]); g[key] = g[key].map(p => p === stand[0] ? id : p); own.set(guests[0], id); there.delete(guests[0]); stand.pop()
+        let p = t.parts.find(p => p.id === id); if (!p) t.parts.push(p = {id, st: 'SUB', bid: 0, q: null, cap: false, w: 0, l: 0, earn: 0, pz: 0, team: null, acc: guests[0], roles: [], add: 1})
+        p.sub = (p.sub || 0) + 1; if (!p.acc) p.acc = guests[0]; acc.set(id, p.acc)
+      }
+      if (!stand.length && real.length === 1 && there.size === 1) { const x = [...there][0]; own.set(x, real[0]); const v = alts.get(x) || alts.set(x, new Map()).get(x); v.set(real[0], (v.get(real[0]) || 0) + 1) }
+      else if (real.length) jobs.push([own, real, there])
+    }
+    out.set(m.id, {m, own})
+  }
+  // Двое с чужих аккаунтов в одной команде: узнаём по другим играм.
+  for (const [own, real, there] of jobs) for (const x of there) { const id = real.find(p => (alts.get(x)?.get(p) || 0) >= 3); if (id) own.set(x, id) }
+  for (const [k, v] of out) if (v.own) out.set(k, {...v.m, p: v.m.p.map(p => { const id = own(v, p.a), x = id && main(id); return x && x !== p.a ? {...p, a: x} : p })})
+  return out
+  function own(v, a) { return v.own.get(a) }
 }
 // Кто с кем играл на самом деле. Журнал замен не знает о недельных перестановках в супермиксерах, поэтому стороны
 // берём из самого матча OpenDota. Где матча нет, ставим игрока в команду, за которую он играл в ближайшие дни.
@@ -175,6 +236,7 @@ export function fixSides(t, matches) {
   const note = (g, when = Date.parse(g.t)) => { for (const [l, team] of [[g.la, g.a], [g.lb, g.b]]) for (const p of l) (sure.get(p) || sure.set(p, []).get(p)).push([when, team]) }
   for (const g of t.games) {
     if (!g.la || !g.w) continue
+    if (g.ok) { note(g); continue }
     const m = matches.get(String(g.m)), ten = [...g.la, ...g.lb]
     if (m?.p.length !== 10 || ten.length !== 10) { rest.push(g); continue }
     const side = new Map(m.p.filter(p => p.a).map(p => [p.a, p.s])), S = [[], []], lost = []
@@ -189,7 +251,7 @@ export function fixSides(t, matches) {
   if (!t.kind) return
   // Счёт на сайте иногда правили вручную, и победитель не совпадает с OpenDota. Такую игру выдают соседние:
   // почти все игроки оказываются «в чужой команде». Меняем стороны местами.
-  for (let again = 0; again < 2; again++) for (const g of t.games) if (g.la?.length === 5 && !rest.includes(g)) {
+  for (let again = 0; again < 2; again++) for (const g of t.games) if (g.la?.length === 5 && !g.ok && !rest.includes(g)) {
     const at = Date.parse(g.t); let same = 0, swap = 0
     for (const [l, mine, other] of [[g.la, g.a, g.b], [g.lb, g.b, g.a]]) for (const p of l) for (const [when, team] of sure.get(p)) if (when !== at && Math.abs(when - at) < 3 * 864e5) { if (team === mine) same++; else if (team === other) swap++ }
     if (swap > same * 2) { [g.la, g.lb] = [g.lb, g.la]; for (const [l, team] of [[g.la, g.a], [g.lb, g.b]]) for (const p of l) sure.get(p).find(x => x[0] === at)[1] = team }
@@ -213,21 +275,18 @@ export function fixParts(t) {
     }
     if (night && here.size === 10) for (const [p, x] of row) if (!here.has(p) && (x.team === g.a || x.team === g.b)) x.run = 0
   }
-  // Если цифры сайта сами сходятся с выплатой, верим им: составы супермиксеров менялись каждую неделю.
-  const fits = (p, x) => x.w + x.l > 0 && Math.abs(p.earn - prizeOf(t, p, x) - pay(t, x)) < 0.01
-  for (const p of t.parts) { const x = row.get(p.id); if (!x) continue; if (x.w + x.l >= p.w + p.l && !(fits(p, p) && !fits(p, x))) { p.w = x.w; p.l = x.l } p.nb = x.best; p.run = x.run }
+  for (const p of t.parts) { const x = row.get(p.id); if (!x) continue; if (x.w + x.l >= p.w + p.l) { p.w = x.w; p.l = x.l } p.nb = x.best; p.run = x.run }
   return t
 }
 // Из чего сложился заработок игрока за турнир. earn с сайта уже включает призовые за топ-3.
 const pay = (t, x) => x.w * (Number(t.winPrize) || 10) + x.l * (Number(t.losePrize) || 5)
-// Приз делят те, кто закончил турнир в команде из топ-3. Его размер берём из остатка выплаты, но не меньше половины
-// и не больше объявленной доли: в супермиксерах платили чуть меньше ровной пятой части.
+// Призы берём из журнала выплат (pz). Если его нет, приз это остаток выплаты у тех, кто закончил турнир в топ-3.
 function prizeOf(t, p, x) {
   const place = t.teams.find(y => y.id === p.team)?.place, full = Number([t.team1Prize, t.team2Prize, t.team3Prize][place - 1]) / 5 || 0, rest = p.earn - pay(t, x)
   return full && rest >= full / 2 ? (rest >= full ? full : rest) : 0
 }
 export function money(t, p) {
-  const prize = prizeOf(t, p, p), night = nightPay(t, p.nb || 0)
+  const prize = p.pz ?? prizeOf(t, p, p), night = nightPay(t, p.nb || 0)
   return {games: p.earn - prize, prize, night, total: p.earn + night, bid: p.st === 'REFUNDED' ? 0 : p.bid}
 }
 
@@ -288,8 +347,8 @@ export function mates(tours, id) {
     for (const g of t.games) if (played(g) && g.la?.length === 5 && g.lb?.length === 5) for (const [mine, other, won] of [[g.la, g.lb, g.w === 1], [g.lb, g.la, g.w === 2]]) {
       if (!mine.includes(id)) continue
       const add = (q, k) => { const x = m.get(q) || {id: q, with: [0, 0], vs: [0, 0]}; x[k][won ? 0 : 1]++; m.set(q, x) }
-      for (const q of mine) if (q !== id) add(q, 'with')
-      for (const q of other) add(q, 'vs')
+      for (const q of mine) if (q !== id && q !== '?') add(q, 'with')
+      for (const q of other) if (q !== '?') add(q, 'vs')
     }
   }
   return [...m.values()]
