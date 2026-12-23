@@ -74,8 +74,8 @@ function ranking() {
 const playerRow = (p, end, note) => html`<a class="line" href="#/player/${p.id}">${ava(p)}<span class="who"><b>${nick(p)}</b><span>${note ?? (roles(p) || 'роль не указана')}</span></span><span class="end n">${end ?? num(p.r)}</span></a>`
 const playerCell = (p, note) => html`<a class="cell" href="#/player/${p.id}">${ava(p)}<span><b>${nick(p)}</b>${note && html`<span class="dim small">${note}</span>`}</span></a>`
 function gameRow(g, mine) {
-  const p = C.winProb(db.S, g.a, g.b), side = (id, won) => html`<span class="t ${g.w && !won ? 'lost' : ''}">${id === g.b && html`<span>${tname(id)}</span>`}${tmark(id)}${id === g.a && html`<span>${tname(id)}</span>`}</span>`
-  const mid = g.w ? (g.w === 1 ? '1 : 0' : '0 : 1') : html`${isLive(g) ? 'идёт' : html`<span class="n">${pct(p)}</span>`}<span class="split"><i style="width:${p * 100}%"></i><i></i></span>`
+  const side = (id, won) => html`<span class="t ${g.w && !won ? 'lost' : ''}">${id === g.b && html`<span>${tname(id)}</span>`}${tmark(id)}${id === g.a && html`<span>${tname(id)}</span>`}</span>`
+  const mid = g.w ? (g.w === 1 ? '1 : 0' : '0 : 1') : isLive(g) ? 'идёт' : html`<span class="dim vs">против</span>`
   return html`<a class="game ${mine && (g.a === mine || g.b === mine) ? 'mine' : ''}" href="#/match/${gid(g)}">${side(g.a, g.w === 1)}<span class="m n">${mid}</span>${side(g.b, g.w === 2)}</a>`
 }
 // Игры одного тура начинаются одновременно, поэтому время пишем один раз над группой.
@@ -91,10 +91,10 @@ function bansView(t, limit = 5) {
 }
 // Плакат матча. Слева всегда своя команда, если она играет.
 function duel(g, tag = 'h2') {
-  const mine = myTeam()?.id, a = g.b === mine ? g.b : g.a, b = a === g.a ? g.b : g.a, p = C.winProb(db.S, a, b), won = id => (g.w === 1) === (g.a === id)
-  const side = (id, chance) => { const s = db.S.get(id), name = html`<a href="#/team/${id}">${tname(id)}</a>`; return html`<div class="side"><div>${tag === 'h1' ? html`<h1>${name}</h1>` : html`<h2>${name}</h2>`}<p class="lab">в турнире ${s.w}–${s.l}</p></div><div class="faces">${roster(T(id)).map(x => ava(x))}</div><div class="chance"><div class="odds">${g.w ? (won(id) ? 1 : 0) : pct(chance)}</div><p class="lab">${g.w ? (won(id) ? 'победа' : 'поражение') : 'шанс на победу'}</p></div></div>` }
+  const mine = myTeam()?.id, a = g.b === mine ? g.b : g.a, b = a === g.a ? g.b : g.a, won = id => (g.w === 1) === (g.a === id)
+  const side = id => { const s = db.S.get(id), name = html`<a href="#/team/${id}">${tname(id)}</a>`; return html`<div class="side"><div>${tag === 'h1' ? html`<h1>${name}</h1>` : html`<h2>${name}</h2>`}${g.w > 0 && html`<p class="lab">в турнире ${s.w}–${s.l}</p>`}</div><div class="faces">${roster(T(id)).map(x => ava(x))}</div><div class="chance"><div class="odds">${g.w ? (won(id) ? 1 : 0) : html`${s.w}–${s.l}`}</div><p class="lab">${g.w ? (won(id) ? 'победа' : 'поражение') : 'счёт в турнире'}</p></div></div>` }
   const t = Date.parse(g.t), clock = g.w ? html`<b>${day(g.t)}</b>` : isLive(g) ? html`<b>Идёт</b><span>с ${time(g.t)}</span>` : html`<b data-until="${t}">${left(t - Date.now())}</b><span>${when(g.t)}</span>`
-  return html`<div class="duel">${side(a, p)}${side(b, 1 - p)}<div class="clock n">${clock}</div></div>`
+  return html`<div class="duel">${side(a)}${side(b)}<div class="clock n">${clock}</div></div>`
 }
 const fact = (label, value, note, cls = '') => html`<div><dt>${label}</dt><dd class="n ${cls}">${value}${note && html`<small>${note}</small>`}</dd></div>`
 const tabs = (items, cur) => html`<div class="row">${items.map(([href, label]) => html`<a class="btn" ${href === cur ? new Raw('aria-current="true"') : ''} href="#/${href}">${label}</a>`)}</div>`
@@ -149,14 +149,14 @@ const pages = {
       <section class="cols"><div><h2>Твои герои</h2>${heroesView(p, foe)}</div><div><h2 class="next">Кто против тебя</h2>${roster(T(foe)).map(x => playerRow(x))}</div></section>
       <section><div class="head" style="margin-bottom:20px"><h2 style="margin:0">${nick(p)}</h2><button class="btn" data-act="card" data-id="${id}">Скачать карточку</button></div><dl class="facts" style="margin-top:0">${fact('Ты заработал', usd(c.earn, 0), ranking().pos.has(id) ? `${ranking().pos.get(id)}-е место из ${num(ranking().list.length)}` : '')}${fact('Твои игры', html`${c.w}–${c.l}`, c.w + c.l ? 'побед ' + pct(c.w / (c.w + c.l)) : '')}${fact('Место команды', place, `в турнире ${s.w}–${s.l}`)}${fact('Шанс на топ-3', pct(sim.top3), `на первое место ${pct(sim.top1)}`)}</dl></section>
       ${nightView(id, t)}
-      ${later.length > 0 && html`<section><h2>Дальше</h2>${later.map(x => { const o = x.a === t.id ? x.b : x.a; return html`<a class="line" href="#/match/${gid(x)}">${tmark(o)}<span class="who"><b>${tname(o)}</b><span>${when(x.t)}</span></span><span class="end n">${pct(C.winProb(db.S, t.id, o))}</span></a>` })}<p class="dim small" style="margin-top:12px">Справа твой шанс на победу.</p></section>`}${moneyView(id)}`
+      ${later.length > 0 && html`<section><h2>Дальше</h2>${later.map(x => { const o = x.a === t.id ? x.b : x.a; return html`<a class="line" href="#/match/${gid(x)}">${tmark(o)}<span class="who"><b>${tname(o)}</b><span>${when(x.t)}</span></span><span class="end n">${db.S.get(o).w}–${db.S.get(o).l}</span></a>` })}<p class="dim small" style="margin-top:12px">Справа счёт соперника в турнире.</p></section>`}${moneyView(id)}`
   },
   matches(q) {
     const mine = myTeam()?.id, view = q || '', all = db.cur.games.slice().sort(byTime)
     let list = view === 'past' ? all.filter(g => g.w).reverse() : view === 'my' && mine ? gamesOf(mine) : all.filter(waiting), rest = 0
     if (!view) { const near = [...new Set(list.map(g => isLive(g) ? 'now' : g.t))].slice(0, Math.max(3, new Set(list.slice(0, 10).map(g => isLive(g) ? 'now' : g.t)).size)), cut = list.filter(g => near.includes(isLive(g) ? 'now' : g.t)); rest = list.length - cut.length; list = cut }
     return html`<div class="head"><h1>Матчи</h1>${tabs([['matches', 'Ближайшие'], ...(mine ? [['matches/my', 'Мои']] : []), ['matches/past', 'Сыгранные']], ['matches', view].filter(Boolean).join('/'))}</div>
-      ${!view && html`<p class="dim">Процент показывает шанс команды слева.</p>`}${bySlots(list, view === 'my' ? null : mine)}${!list.length && html`<p class="dim">Таких матчей нет.</p>`}${(rest > 0 || view === 'all') && html`<div class="under">${view !== 'all' && html`<a class="btn" href="#/matches/all">Показать ещё ${rest}</a>`}</div>`}`
+      ${bySlots(list, view === 'my' ? null : mine)}${!list.length && html`<p class="dim">Таких матчей нет.</p>`}${(rest > 0 || view === 'all') && html`<div class="under">${view !== 'all' && html`<a class="btn" href="#/matches/all">Показать ещё ${rest}</a>`}</div>`}`
   },
   match(key = '') {
     const [a, b] = key.split('_'), g = db.cur.games.find(g => (g.a === a && g.b === b) || (g.a === b && g.b === a))
@@ -334,7 +334,7 @@ const TWITCH = html`<a class="btn main" href="https://www.twitch.tv/pari_mixercu
 const accuracy = html`<p class="dim small" style="margin-top:22px">Шансы считаются по играм в турнире, прошлым миксерам игроков и MMR. На 2 052 прошлых играх победитель угадан в 64% случаев.</p>`
 function hello() {
   const all = [...new Set([...db.cur.teams.flatMap(t => t.players), ...db.cur.parts.filter(p => p.st === 'BID').map(p => p.id)])].map(P).sort((a, b) => nick(a).localeCompare(nick(b), 'ru'))
-  return html`<div class="hello"><h1>Кто ты?</h1><p>Впиши ник или найди себя ниже. Покажу твой матч, шансы и кого банить.</p><input id="iam" type="search" autocomplete="off" aria-label="Твой ник" placeholder="Твой ник"><div id="more"></div>
+  return html`<div class="hello"><h1>Кто ты?</h1><p>Впиши ник или найди себя ниже. Покажу твой матч, кого банить и где соперник ставит варды.</p><input id="iam" type="search" autocomplete="off" aria-label="Твой ник" placeholder="Твой ник"><div id="more"></div>
     <div class="wall">${all.map(p => html`<button data-me="${p.id}" data-q="${(nick(p) + ' ' + p.n).toLowerCase()}">${ava(p)}<span>${nick(p)}</span></button>`)}</div></div>`
 }
 const inBench = id => { const x = db.cur.parts.find(p => p.id === id && p.st === 'BID' && p.q > 0); return x && html`Ты в запасных «${db.cur.name}», ${x.q}-й в очереди на замену.` }
