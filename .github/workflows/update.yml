@@ -25,3 +25,21 @@ jobs:
           git diff --cached --quiet && exit 0
           git commit -m "Свежие данные"
           git pull --rebase && git push
+  # Расписание GitHub часто пропускает запуски, поэтому обновление само зовёт следующее.
+  # Пауза 20 минут задана в окружении pause (Settings, Environments) и не тратит минуты.
+  # Если цепочка оборвётся, её снова начнёт расписание. Лишних цепочек не будет: группа update держит один запуск в очереди.
+  next:
+    needs: collect
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    environment: pause
+    permissions: {actions: write}
+    timeout-minutes: 5
+    steps:
+      - run: |
+          for i in 1 2 3 4 5; do
+            gh workflow run update.yml -R "$GITHUB_REPOSITORY" --ref main && exit 0
+            sleep 20
+          done
+          exit 1
+        env: {GH_TOKEN: "${{ github.token }}"}
