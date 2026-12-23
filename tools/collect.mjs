@@ -60,9 +60,11 @@ async function addLineups(src, tours) {
   }
   for (const t of tours) { if (t.games.some(g => need.has(g.id))) setLineups(t, lineup, t.moves); if (t.status === 'COMPLETE') t.tried = 1 }
 }
+// Mixer Cup #test1 (сентябрь 2025): пробный прогон на 6 команд, призы в 10 с лишним раз больше обычных, треть номеров матчей выдумана. Не считаем.
+const FAKE = new Set([12])
 const TF = 'id name status applicationTime seedTime startTime endTime maxBid winPrize losePrize team1Prize team2Prize team3Prize gamesCompleted gamesTotal participantCount'
 const lists = await Promise.all(SOURCES.map(async src => {
-  try { const d = await gql(src.api, `{tournaments(first:100){items{${TF}}}}`); const res = []
+  try { const d = await gql(src.api, `{tournaments(first:100){items{${TF}}}}`); const res = []; if (!src.key) d.tournaments.items = d.tournaments.items.filter(t => !FAKE.has(Number(t.id)))
     for (let i = 0; i < d.tournaments.items.length; i += 4) res.push(...await Promise.all(d.tournaments.items.slice(i, i + 4).map(t => loadTour(src, t)))); await addLineups(src, res); for (const t of res) if (t.status === 'COMPLETE') save(S(`tour-${t.id}.json`), t); return res
   } catch (e) { // архивный источник может однажды закрыться, тогда берём сохранённое
     if (!src.key) throw e
