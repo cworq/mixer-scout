@@ -224,6 +224,7 @@ const pages = {
       ${r && db.price ? html`<p class="price n" id="price">${usd(db.price.v)}</p><p style="margin-top:14px">Столько стоит место сейчас. За сутки цена падает примерно на ${usd(db.perMin * 1440, 0)}.</p>` : html`<p class="dim">${r ? 'Mixer Cup сейчас не отдаёт цену.' : 'Набор на следующий турнир ещё не открыт.'}</p>`}
       ${last && html`<section class="cols"><div class="panel"><h3>Стать капитаном</h3><p class="n" style="font:34px/1.2 var(--big)">${usd(last.k, 0)}</p><p class="dim">Первые 24 купивших. ${r && db.price ? eta(last.k) : ''}</p></div><div class="panel next">
         <h3>Попасть в состав</h3><p class="n" style="font:34px/1.2 var(--big)">${usd(last.c, 0)}</p><p class="dim">Первые 120 купивших. ${r && db.price ? eta(last.c) : ''}</p></div></section><p class="dim small" style="margin-top:14px">Последние места ушли по этим ценам в «${last.t.name}». Кто купит позже, попадёт в запасные.</p>`}
+      ${bellBox()}
       <section class="cols"><div><h2>Окупится ли</h2><div class="row" style="align-items:end;margin-bottom:16px"><label class="f">Моя ставка, $<input id="bid" type="number" min="0" max="230" step="0.5" value="${store.get('target') || Math.round(last?.c || 40)}" style="width:120px"></label><label class="f">Место команды<select id="place"><option value="0">ниже третьего</option><option value="1">первое</option><option value="2">второе</option><option value="3">третье</option></select></label></div><label class="f">Побед из ${rounds}<input id="wins" type="range" min="0" max="${rounds}" value="${store.get('wins') ?? 11}"></label><p id="calc" role="status" style="margin-top:12px"></p><p class="dim small">Победа приносит ${usd(+cur.winPrize, 0)}, поражение ${usd(+cur.losePrize, 0)} каждому. Приз за топ-3 делят те пятеро, кто сыграл последний матч.</p></div>
       <div><h2 class="next">Прошлые турниры</h2><table><thead><tr><th>Турнир</th><th>Капитан</th><th>Состав</th></tr></thead><tbody>${cs.slice(0, 5).map(x => html`<tr><td>${x.t.name}</td><td class="n">${usd(x.k)}</td><td class="n">${usd(x.c)}</td></tr>`)}</tbody></table></div></section>
       ${r && html`<section class="cols"><div><h2>Купили место: ${main.length} из 120</h2>${main.length ? main.map(row) : html`<p class="dim">Пока никто. Обычно покупают в последние дни, когда цена упадёт.</p>`}</div><div><h2 class="next">Резерв за $1: ${res.length}</h2><p class="dim small">Это регистрация по промокоду. В капитаны и в драфт с ней не попадают, но могут позвать на замену.</p>${res.map(x => row(x))}</div></section>`}`
@@ -426,7 +427,7 @@ function render() {
   document.body.classList.toggle('known', !!me() && db.players.has(me()))
   document.title = (app.querySelector('h1')?.textContent || '') + ' · Миксер-скаут'
   if (!same) { if (shown !== null) scrollTo(0, 0); shown = location.hash }
-  calc(); stamp()
+  calc(); bellSet(); stamp()
 }
 // Фоновое обновление не должно сбивать человека, который печатает или выделяет текст.
 const soft = () => {
@@ -434,6 +435,27 @@ const soft = () => {
   if (!app.contains(document.activeElement) || !/INPUT|SELECT/.test(document.activeElement.tagName)) render()
 }
 function stamp() { $('#stamp').textContent = db.error || (db.liveAt ? 'Обновлено в ' + clockSec(db.liveAt) : 'Показан снимок от ' + when(db.baseAt) + ', загружаю свежее…') }
+// Имя бота уведомлений (папка bot). Пока оно пустое, блока на сайте нет.
+const BOT = ''
+const bell = () => { const b = store.get('bell') || {}, ok = (x, max, d) => Number.isInteger(x) && x >= 0 && x <= max ? x : d; return {caps: ok(b.caps, 23, 5), places: ok(b.places, 115, 50)} }
+const bellCode = b => `c${b.caps}p${b.places}`
+const bellSay = b => ({caps: b.caps ? 'останется ' + b.caps + ' из 24' : 'не писать', places: b.places ? 'останется ' + b.places + ' из 120' : 'не писать'})
+function bellBox() {
+  if (!BOT) return ''
+  const b = bell(), t = bellSay(b)
+  return html`<section class="panel bell"><h2>Уведомление в Telegram</h2><p class="dim">Бот напишет, когда мест останется мало. Сайт держать открытым не нужно.</p>
+    <div class="cols"><label class="f">Места капитанов: <b id="bcapsay">${t.caps}</b><input id="bcaps" type="range" min="0" max="23" value="${b.caps}"></label><label class="f">Места в составе: <b id="bplacesay">${t.places}</b><input id="bplaces" type="range" min="0" max="115" step="5" value="${b.places}"></label></div>
+    <div class="under"><a class="btn main" id="bgo" target="_blank" rel="noopener">Подключить Telegram</a></div>
+    <ol><li>Выбери числа ползунками.</li><li>Нажми «Подключить Telegram», откроется бот.</li><li>Нажми в нём «Старт» (Start). Бот ответит, что всё включено.</li></ol>
+    <p class="dim small">Ник вписывать не надо: уведомления придут тому, кто нажал «Старт». Захочешь другие числа, выбери их здесь и подключи ещё раз. Если ссылка не открылась, найди в Telegram <b>@${BOT}</b> и отправь ему <b id="bcode"></b></p></section>`
+}
+function bellSet() {
+  if (!$('#bcaps')) return
+  const b = {caps: +$('#bcaps').value, places: +$('#bplaces').value}, t = bellSay(b), off = !b.caps && !b.places, go = $('#bgo')
+  store.set('bell', b); $('#bcapsay').textContent = t.caps; $('#bplacesay').textContent = t.places; $('#bcode').textContent = '/start ' + bellCode(b)
+  if (off) go.removeAttribute('href'); else go.href = `https://t.me/${BOT}?start=${bellCode(b)}`
+  go.textContent = off ? 'Выбери хотя бы одно число' : 'Подключить Telegram'
+}
 function calc() {
   if (!$('#calc')) return
   const bid = +$('#bid').value || 0, wins = +$('#wins').value, pl = +$('#place').value, t = db.red || db.cur, all = +$('#wins').max, x = C.payout(wins, all, bid, pl, t)
@@ -464,7 +486,7 @@ app.addEventListener('input', e => {
   } else if (e.target.id === 'step') { step = +q; render(); $('#step').focus() }
   else if (e.target.id === 'pfind') { pfind = q; pshow = 100; render(); const x = $('#pfind'); x.focus(); x.setSelectionRange(q.length, q.length) }
   else if (e.target.id === 'wfrom' || e.target.id === 'wto') { const f = +$('#wfrom').value, t = +$('#wto').value; if (e.target.id === 'wfrom') { wv.from = Math.min(f, 59); wv.to = Math.max(t, wv.from + 1) } else { wv.to = Math.max(t, 1); wv.from = Math.min(f, wv.to - 1) } wv.sel = null; drawWards() }
-  else calc()
+  else { calc(); bellSet() }
 })
 app.addEventListener('keydown', e => { 
   if (e.key !== 'Enter') return

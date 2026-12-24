@@ -11,3 +11,5 @@
 Команды: `npm run dev` (http://localhost:4173), `npm test`,
 `node tools/backtest.mjs` (точность прогноза матчей), `node tools/backtest-places.mjs` (честность шансов на топ-3).
 - `api/avatar.js`: функция Vercel, отдаёт аватарку Mixer Cup для карточки игрока.
+
+- `bot/`: Telegram-бот уведомлений о редукционе (Cloudflare Worker `mixer-bot`, база D1). Каждую минуту сам смотрит, сколько мест осталось. Выкладка: `npx wrangler deploy` в папке `bot`, ключ бота лежит только в секрете `BOT_TOKEN`.

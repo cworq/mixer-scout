@@ -152,6 +152,7 @@ td.strong{font-weight:600}
 /* редукцион и драфт */
 .price{font:clamp(58px,13vw,132px)/1 var(--big);letter-spacing:-.03em;margin:0;max-width:none}
 .panel{background:var(--card);border-radius:24px;padding:28px 32px}
+.bell .cols{margin:18px 0 6px;gap:14px 48px}.bell .f b{color:var(--ink)}.bell ol{margin:18px 0 12px;padding-left:22px}.bell .small{margin:0}
 .f{display:block;color:var(--dim);font-size:15px}.f input,.f select{display:block;margin-top:6px;color:var(--ink);font-size:17px}
 .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 .pick{background:var(--card);border-radius:var(--r);padding:16px;display:flex;flex-direction:column;gap:8px;min-width:0;text-decoration:none}

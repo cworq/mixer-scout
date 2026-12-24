@@ -7,3 +7,6 @@ tools/*.log
 
 .vercel
 .env*
+
+bot/.wrangler/
+bot/.dev.vars*
