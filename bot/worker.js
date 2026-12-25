@@ -47,7 +47,9 @@ async function onMessage(env, m) {
 }
 
 export async function check(env) {
-  const left = await state(env); if (!left) return 0
+  const left = await state(env).catch(() => undefined)
+  await env.DB.prepare('INSERT INTO beat VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET at=excluded.at,note=excluded.note').bind(Date.now(), left === undefined ? 'Mixer Cup не ответил' : left ? `${left.name}: капитанов ${left.caps}, мест ${left.places}, цена ${left.price}` : 'набора нет').run()
+  if (!left) return 0
   const {results} = await env.DB.prepare('SELECT * FROM subs WHERE (caps>0 AND told_caps<>?1 AND caps>=?2) OR (places>0 AND told_places<>?1 AND places>=?3) LIMIT ?4').bind(left.id, left.caps, left.places, BATCH).all()
   let sent = 0
   for (const s of results) {
@@ -78,6 +80,7 @@ export default {
       const bot = await tg(env, 'getMe', {})
       return Response.json({ok: hook.ok, bot: bot.result?.username, why: hook.ok ? undefined : hook.text})
     }
-    return new Response('Бот Миксер-скаута')
+    const b = await env.DB.prepare('SELECT * FROM beat WHERE id=1').first().catch(() => null)
+    return new Response(b ? `Последняя проверка ${Math.round((Date.now() - b.at) / 1000)} с назад. ${b.note}` : 'Проверок ещё не было', {headers: {'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store'}})
   },
 }
