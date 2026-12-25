@@ -436,7 +436,7 @@ const soft = () => {
 }
 function stamp() { $('#stamp').textContent = db.error || (db.liveAt ? 'Обновлено в ' + clockSec(db.liveAt) : 'Показан снимок от ' + when(db.baseAt) + ', загружаю свежее…') }
 // Имя бота уведомлений (папка bot). Пока оно пустое, блока на сайте нет.
-const BOT = ''
+const BOT = 'ReductionAlert_bot'
 const bell = () => { const b = store.get('bell') || {}, ok = (x, max, d) => Number.isInteger(x) && x >= 0 && x <= max ? x : d; return {caps: ok(b.caps, 23, 5), places: ok(b.places, 115, 50)} }
 const bellCode = b => `c${b.caps}p${b.places}`
 const bellSay = b => ({caps: b.caps ? 'останется ' + b.caps + ' из 24' : 'не писать', places: b.places ? 'останется ' + b.places + ' из 120' : 'не писать'})
