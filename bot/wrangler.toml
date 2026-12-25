@@ -1,7 +1,9 @@
 name = "mixer-bot"
 main = "worker.js"
 compatibility_date = "2026-12-01"
-workers_dev = true
+workers_dev = false
+preview_urls = false
+routes = [{pattern = "mixer-bot.jauap.fun", custom_domain = true}]
 
 [triggers]
 crons = ["* * * * *"]
@@ -9,4 +11,4 @@ crons = ["* * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "mixer-bot"
-database_id = "local"
+database_id = "fbca48bc-e1d2-43e6-99b0-30cba69e4aff"
