@@ -173,13 +173,13 @@ const pages = {
       <section class="cols">${order.map(id => html`<div><h2 class="next">${tname(id)}</h2>${roster(T(id)).map(p => { const c = career(p.id); return playerRow(p, html`${c.w}–${c.l}`, num(p.r) + ' MMR' + (roles(p) ? ', ' + roles(p) : '')) })}</div>`)}</section><p class="dim small" style="margin-top:14px">Справа счёт игрока во всех миксерах.</p>${accuracy}`
   },
   table() {
-    const mine = myTeam()?.id, byR = store.get('tsort') === 'mmr', avg = new Map(db.cur.teams.map(t => [t.id, t.players.length ? t.players.reduce((a, i) => a + P(i).r, 0) / t.players.length : 0]))
-    const list = byR ? db.cur.teams.slice().sort((a, b) => avg.get(b.id) - avg.get(a.id)) : standings(), all = list.every(t => topen.has(t.id))
+    const mine = myTeam()?.id, byR = store.get('tsort') === 'mmr', sum = new Map(db.cur.teams.map(t => [t.id, t.players.reduce((a, i) => a + P(i).r, 0)]))
+    const list = byR ? db.cur.teams.slice().sort((a, b) => sum.get(b.id) - sum.get(a.id)) : standings()
     const member = (t, p) => playerRow(p, html`<b>${num(p.r)}</b>${p.lb && html`<span class="dim small">топ ${p.lb}</span>`}`, [p.id === t.cap && 'капитан', roles(p)].filter(Boolean).join(', ') || null)
     return html`<div class="head"><div><h1>Таблица</h1><p class="dim">${db.cur.name}, сыграно ${db.cur.games.filter(g => g.w).length} из ${db.cur.games.length}</p></div></div>
-      <div class="row" style="margin-bottom:10px"><button class="btn" data-tsort="place" aria-pressed="${!byR}">По месту</button><button class="btn" data-tsort="mmr" aria-pressed="${byR}">По рейтингу</button><button class="link" data-act="openall">${all ? 'Свернуть все' : 'Раскрыть все'}</button></div>
-      <p class="dim small">Рейтинг команды: средний MMR пяти игроков. Нажми на команду, чтобы увидеть состав. «Топ» у игрока это его место в мировой таблице Dota 2.</p>
-      <table class="teams"><thead><tr><th>Команда</th><th>Счёт</th><th>Рейтинг</th><th>Топ-3</th><th>Первое место</th></tr></thead><tbody>${list.map((t, i) => { const s = db.S.get(t.id), m = db.sim.get(t.id), open = topen.has(t.id); return html`<tr class="${t.id === mine ? 'me' : ''}"><td><button class="cell" data-topen="${t.id}" aria-expanded="${open}"><span class="rank n">${i + 1}</span>${tmark(t.id)}<b>${short(t.name)}</b></button></td><td class="n strong">${s.w}–${s.l}</td><td class="n strong">${num(avg.get(t.id))}</td><td class="n">${pct(m.top3)}</td><td class="n">${pct(m.top1)}</td></tr>${open && html`<tr class="squad"><td colspan="5">${t.players.map(P).sort((a, b) => b.r - a.r).map(p => member(t, p))}<a class="btn" href="#/team/${t.id}">Страница команды</a></td></tr>`}` })}</tbody></table>${accuracy}
+      <div class="row" style="margin-bottom:10px"><button class="btn" data-tsort="place" aria-pressed="${!byR}">По месту</button><button class="btn" data-tsort="mmr" aria-pressed="${byR}">По рейтингу</button></div>
+      <p class="dim small">Рейтинг команды: сумма MMR пяти игроков. Нажми на команду, чтобы увидеть состав. «Топ» у игрока это его место в мировой таблице Dota 2.</p>
+      <table class="teams"><thead><tr><th>Команда</th><th>Счёт</th><th>Рейтинг</th><th>Топ-3</th><th>Первое место</th></tr></thead><tbody>${list.map((t, i) => { const s = db.S.get(t.id), m = db.sim.get(t.id), open = topen.has(t.id); return html`<tr class="${t.id === mine ? 'me' : ''}"><td><button class="cell" data-topen="${t.id}" aria-expanded="${open}"><span class="rank n">${i + 1}</span>${tmark(t.id)}<b>${short(t.name)}</b></button></td><td class="n strong">${s.w}–${s.l}</td><td class="n strong">${num(sum.get(t.id))}</td><td class="n">${pct(m.top3)}</td><td class="n">${pct(m.top1)}</td></tr>${open && html`<tr class="squad"><td colspan="5">${t.players.map(P).sort((a, b) => b.r - a.r).map(p => member(t, p))}<a class="btn" href="#/team/${t.id}">Страница команды</a></td></tr>`}` })}</tbody></table>${accuracy}
       <details><summary>Последние замены</summary>${changes(db.changes.slice(0, 15))}</details>`
   },
   team(id) {
@@ -515,7 +515,6 @@ document.addEventListener('click', e => {
   if (b.dataset.sort) { store.set('psort2', b.dataset.sort); render() }
   if (b.dataset.tsort) { store.set('tsort', b.dataset.tsort); render() }
   if (b.dataset.topen) { const id = b.dataset.topen; if (!topen.delete(id)) topen.add(id); render() }
-  if (b.dataset.act === 'openall') { const ids = db.cur.teams.map(t => t.id), all = ids.every(i => topen.has(i)); for (const i of ids) all ? topen.delete(i) : topen.add(i); render() }
   if (b.dataset.hsort) { store.set('hsort', b.dataset.hsort); render() }
   if (b.dataset.act === 'forget') { store.set('me', null); location.hash = '#/'; render() }
   if (b.dataset.act === 'play') play()
