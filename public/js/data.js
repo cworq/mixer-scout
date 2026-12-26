@@ -31,6 +31,9 @@ export async function loadDrafts() {
 // Игры прошлых турниров: только для страницы игрока, грузим по запросу.
 let histJob = null
 export const loadHist = () => histJob ??= file('hist.json').then(h => { addHist(db.tours, h); db.hist = true }, e => { histJob = null; throw e })
+// История MMR: {id: [[минута, MMR], …]}. Перечитываем раз в 20 минут, пока страница открыта.
+let mmrAt = 0
+export async function loadMmr() { if (Date.now() - mmrAt < 12e5) return false; mmrAt = Date.now(); try { db.mmr = await file('mmr.json', {cache: 'no-cache'}); return true } catch (e) { mmrAt = Date.now() - 114e4; throw e } }
 export const loadWards = id => file(`wards/${id}.json`, {cache: 'no-cache'}).then(x => { db.wards.set(id, {...x, at: Date.now()}) }, () => { if (!db.wards.has(id)) db.wards.set(id, {who: [], games: [], fail: 1, at: Date.now() - 174e4}) })
 // Снимок вардов плюс матчи, сыгранные после него.
 export function wardsFor(id) {

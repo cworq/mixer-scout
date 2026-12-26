@@ -168,6 +168,7 @@ td.strong{font-weight:600}
 /* разбор сыгранного матча */
 .draft{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}.draft figure{margin:0;width:77px;line-height:1.25;overflow-wrap:anywhere;font-size:13px;color:var(--dim);text-align:center}.draft .hero{width:77px;margin-bottom:4px}
 .draft .b .hero{filter:grayscale(.7);opacity:.8}
+.mchart{margin:14px 0 10px}.mchart svg{width:100%;height:150px;display:block;color:var(--us);border-bottom:1px solid var(--line)}.mchart .row{justify-content:space-between;margin-top:6px}
 .chart{width:100%;height:auto;display:block}.gold{display:flex;justify-content:space-between;gap:16px;max-width:none;margin:8px 0}
 tr.sum td{font-weight:600}
 .nights{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;max-width:560px}.nights div{background:var(--card);border-radius:var(--r);padding:16px 20px}.nights b{display:block;font:28px/1.2 var(--big);font-weight:400}.nights span{color:var(--dim);font-size:15px}.nights .got{background:var(--us);color:var(--on)}.nights .got span{color:var(--on)}

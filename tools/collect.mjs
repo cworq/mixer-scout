@@ -4,7 +4,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {compactMatch, steamIdOf, packBase, packHist, buildElo, wardsOf, teamWards, allWards, NEW_MAP, setLineups, fixParts, fixSides, inferAcc, setLedger, settle, isStub} from '../public/js/core.js'
+import {compactMatch, steamIdOf, packBase, packHist, buildElo, wardsOf, teamWards, allWards, NEW_MAP, setLineups, fixParts, fixSides, inferAcc, setLedger, settle, isStub, noteRating} from '../public/js/core.js'
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const storeDir = path.join(root, 'store'), out = path.join(root, 'public/data')
 fs.mkdirSync(storeDir, {recursive: true}); fs.mkdirSync(out, {recursive: true})
@@ -96,11 +96,24 @@ if (red) {
   try { const {currentBid: b} = await gql(MAIN, `{currentBid(tournamentId:${red.id}){currentBid}}`); if (b && now - (log.price.at(-1)?.[0] || 0) >= 55) log.price.push([now, Number(b.currentBid)]) } catch {}
   save(f, log); save(O('red.json'), log)
 }
+// История MMR: Mixer Cup показывает только текущее число, поэтому каждый запуск спрашиваем всех и записываем изменения.
+// Одиночный запрос игрока отдаёт только участников текущих турниров, а списки турниров отдают живое число всех.
+const mmr = read(S('mmr.json'), {}), rating = new Map()
+{
+  const now = Math.round(Date.now() / 60000), known = new Set(full.flatMap(t => t.parts.map(p => p.id))); let n = 0
+  for (const t of full) if (!t.kind) try {
+    for (const {player: p} of (await gql(MAIN, `{participantList(tournamentId:${t.id} first:2000){items{player{id rating leaderboardRank}}}}`)).participantList.items) if (p?.rating && known.has(p.id)) rating.set(p.id, p)
+  } catch (e) { console.log('MMR: турнир', t.id, 'не ответил,', e.message.slice(0, 120)) }
+  for (const [id, p] of rating) n += noteRating(mmr, id, p.rating, now)
+  console.log('MMR: игроков', rating.size, 'изменений', n); save(S('mmr.json'), mmr); save(O('mmr.json'), mmr)
+}
 save(O('heroes.json'), await (async () => { try { const h = await (await fetch('https://api.opendota.com/api/heroes', {signal: AbortSignal.timeout(20000)})).json(); return Object.fromEntries(h.map(h => [h.id, [h.localized_name, h.name.replace('npc_dota_hero_', ''), h.primary_attr]])) } catch { return read(O('heroes.json'), {}) } })())
 
 function publish() {
   const players = {}
   for (const k of [false, true]) for (const t of full) if (!!t.kind === k) for (const p of t.parts) if (!isStub(p) && !p.add) { const x = players[p.id] ??= {n: p.n, pro: p.pro, r: p.r, lb: p.lb, acc: p.acc, win: p.win, lose: p.lose, roles: p.roles, guess: p.acc && p.guess}; x.n ||= p.n; if (!x.acc || (x.guess && p.acc && !p.guess)) { x.acc = p.acc; x.guess = p.guess } }
+  // У тех, кто сейчас не играет, в сохранённых турнирах лежит старый MMR.
+  for (const [id, x] of rating) if (players[id]) { players[id].r = x.rating; players[id].lb = x.leaderboardRank }
   const alts = new Map(), clean = new Map()
   for (const t of full) { fixSides(t, matches.get(t.id)); clean.set(t.id, settle(t, matches.get(t.id), byAcc, i => players[i]?.acc, alts)); fixParts(t) }
   // Если кроме времени ничего не изменилось, файл не трогаем: незачем зря выкладывать сайт заново.

@@ -491,3 +491,34 @@ export function mergeWards(a, b) {
   const have = new Set(a.games.map(g => g.m)), who = a.who.slice(), at = b.who.map(id => { const i = who.indexOf(id); return i < 0 ? who.push(id) - 1 : i })
   return {...a, who, games: [...a.games, ...b.games.filter(g => !have.has(g.m)).map(g => ({...g, w: g.w.map(x => [...x.slice(0, -1), x.at(-1) == null ? null : at[x.at(-1)]])}))]}
 }
+
+// ---------- история MMR ----------
+// Журнал: id игрока → [[минута, MMR, минута последнего прежнего значения (если между ними большой пропуск, иначе 0), 1 если это пересчёт шкалы], …].
+// 31 июля 2026 (патч 7.41e) Valve сжала MMR сильных игроков, а с 13 августа Mixer Cup перевёл на новую шкалу всех: 14 300 стало 8 400, 10 000 стало 7 000. Это не слив.
+// Кривая снята с 250 таких переводов. Кто-то обновил рейтинг сразу, кто-то через месяцы.
+const PATCH = Date.UTC(2026, 6, 31) / 6e4
+export const RESCALE = Date.UTC(2026, 7, 13) / 6e4
+const CURVE = [[0, 0], [5500, 5600], [6000, 5850], [7000, 6200], [8000, 6450], [9000, 6650], [10000, 7000], [11000, 7300], [12000, 7750], [13300, 8080], [14300, 8400], [16200, 8950]]
+export function toNewScale(r) { const i = Math.max(1, CURVE.findIndex(x => x[0] >= r)), [a, b] = [CURVE[i - 1], CURVE[i]]; return a[1] + (b[1] - a[1]) * (r - a[0]) / (b[0] - a[0]) }
+export function isRescale(list, r, now) {
+  const [t, old] = list.at(-1); // Переведённое число иногда на пару дней возвращали к старому.
+  if (r > 9500 && r > old * 1.3 && list.some(x => x[3])) return true
+  if (now < PATCH || old < 5000 || old < 9500 && (t >= RESCALE || list.some(x => x[3]))) return false
+  // Число старой шкалы, упавшее на пятую часть и больше: в новой шкале таких чисел просто нет.
+  if (old >= 9500 && r < old * .8) return true
+  // Первые дни волны: переводились все. Позже верим только большому числу, которое легло на кривую.
+  if (t < RESCALE && now >= RESCALE && now < RESCALE + 12 * 1440) return true
+  return old >= 7000 && Math.abs(r / toNewScale(old) - 1) < .1
+}
+export function noteRating(log, id, r, now, gap = 0) {
+  if (!(r > 0)) return false
+  const l = log[id] ??= []; if (l.at(-1)?.[1] === r) return false
+  const scale = l.length > 0 && isRescale(l, r, now)
+  l.push(scale ? [now, r, gap, 1] : gap ? [now, r, gap] : [now, r]); return true
+}
+// Что изменилось с момента since. Если тогда за игроком ещё не следили, считаем от первого известного числа, а после пересчёта шкалы от нового.
+export function mmrSince(list, since = 0) {
+  if (!list?.length) return null
+  const l = list.slice(Math.max(0, list.findLastIndex(x => x[3]))), base = l.filter(x => x[0] <= since).at(-1) || l[0], last = l.at(-1)
+  return {from: base[1], to: last[1], d: last[1] - base[1], at: last[0], n: l.filter(x => x[0] > Math.max(since, l[0][0])).length}
+}

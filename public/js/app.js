@@ -1,8 +1,9 @@
 import * as C from './core.js'
-import {db, store, within, loadBase, loadDrafts, topUpDrafts, fetchDraft, refreshAll, pulse, cutoffs, loadReplay, loadAvatars, loadHist, loadWards, wardsFor} from './data.js'
+import {db, store, within, loadBase, loadDrafts, topUpDrafts, fetchDraft, refreshAll, pulse, cutoffs, loadReplay, loadAvatars, loadHist, loadWards, wardsFor, loadMmr} from './data.js'
 
 // Старые телефоны не знают этих двух функций.
 if (!Array.prototype.at) Object.defineProperty(Array.prototype, 'at', {value(i) { return this[i < 0 ? this.length + i : i] }})
+if (!Array.prototype.findLastIndex) Object.defineProperty(Array.prototype, 'findLastIndex', {value(f) { for (let i = this.length - 1; i >= 0; i--) if (f(this[i], i, this)) return i; return -1 }})
 if (!CanvasRenderingContext2D.prototype.roundRect) CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, r) { this.moveTo(x + r, y); this.arcTo(x + w, y, x + w, y + h, r); this.arcTo(x + w, y + h, x, y + h, r); this.arcTo(x, y + h, x, y, r); this.arcTo(x, y, x + w, y, r); this.closePath() }
 
 // ---------- шаблоны: всё, что подставлено, экранируется само ----------
@@ -100,7 +101,7 @@ function duel(g, tag = 'h2') {
 }
 const fact = (label, value, note, cls = '') => html`<div><dt>${label}</dt><dd class="n ${cls}">${value}${note && html`<small>${note}</small>`}</dd></div>`
 const tabs = (items, cur) => html`<div class="row">${items.map(([href, label]) => html`<a class="btn" ${href === cur ? new Raw('aria-current="true"') : ''} href="#/${href}">${label}</a>`)}</div>`
-const PLAYERS = [['players', 'Все'], ['players/now', 'В составах'], ['players/bench', 'Запасные'], ['heroes', 'Герои']]
+const PLAYERS = [['players', 'Все'], ['players/now', 'В составах'], ['players/bench', 'Запасные'], ['players/mmr', 'История MMR'], ['heroes', 'Герои']]
 // Прогноз драфта имеет смысл, только когда места купили все 24 капитана. Резерв за $1 капитанами не считается.
 const capsN = () => Math.min(24, (db.red?.parts || []).filter(p => !C.isReserve(p) && !['REFUNDED', 'DISQUALIFIED', 'OFF'].includes(p.st)).length)
 const capsReady = () => db.red?.status === 'SEED' || capsN() >= 24
@@ -196,6 +197,7 @@ const pages = {
       <details><summary>Все матчи команды</summary>${bySlots(gamesOf(id))}</details>${ch.length > 0 && html`<details style="margin-top:0"><summary>Замены: ${ch.length}</summary>${changes(ch)}</details>`}`
   },
   players(q) {
+    if (q === 'mmr') return mmrPage()
     if (q === 'bench') {
       const rows = db.cur.parts.filter(p => p.st === 'BID' && p.q > 0).sort((a, b) => a.q - b.q)
       return html`<div class="head"><h1>Запасные</h1>${tabs(PLAYERS, 'players/bench')}</div><p class="dim">Очередь на замену в «${db.cur.name}».</p><table><thead><tr><th>Игрок</th><th>MMR</th><th>Ставка</th></tr></thead><tbody>${rows.map(x => { const p = P(x.id); return html`<tr class="${x.id === me() ? 'me' : ''}"><td><a class="cell" href="#/player/${p.id}"><span class="rank n">${x.q}</span>${ava(p)}<span><b>${nick(p)}</b><span class="dim small">${roles(p)}</span></span></a></td><td class="n">${num(p.r)}</td><td class="n">${usd(x.bid)}</td></tr>` })}</tbody></table>`
@@ -345,6 +347,40 @@ function hello() {
     <div class="wall">${all.map(p => html`<button data-me="${p.id}" data-q="${(nick(p) + ' ' + p.n).toLowerCase()}">${ava(p)}<span>${nick(p)}</span></button>`)}</div></div>`
 }
 const inBench = id => { const x = db.cur.parts.find(p => p.id === id && p.st === 'BID' && p.q > 0); return x && html`Ты в запасных «${db.cur.name}», ${x.q}-й в очереди на замену.` }
+// ---------- история MMR ----------
+const wantMmr = () => { loadMmr().then(ok => { if (ok && /^#\/(player|$)|^$/.test(location.hash)) soft() }, () => {}) }
+// Журнал пишется раз в 20 минут, а живой MMR приходит сразу. Если они разошлись, дописываем последнее число сами.
+const mmrOf = id => { const l = db.mmr?.[id], r = P(id).r; return l?.length && r && l.at(-1)[1] !== r && db.liveAt && (db.teamOf.has(id) || db.red?.parts.some(x => x.id === id)) ? [...l, [Math.round(Date.now() / 6e4), r]] : l }
+const mday = m => new Date(m * 6e4).toLocaleDateString('ru-RU', {day: 'numeric', month: 'short', ...(new Date(m * 6e4).getFullYear() !== new Date().getFullYear() && {year: 'numeric'})})
+const mwhen = x => x[2] ? `между ${mday(x[2])} и ${mday(x[0])}` : mday(x[0])
+const mdiff = d => html`<span class="${d > 0 ? 'win' : d < 0 ? 'loss' : ''}">${d > 0 ? '+' : d < 0 ? '−' : ''}${num(Math.abs(d))}</span>`
+function mmrChart(l) {
+  const W = 900, H = 200, pts = [...l.map(x => [x[0], x[1]]), [Date.now() / 6e4, l.at(-1)[1]]], t0 = pts[0][0], t1 = pts.at(-1)[0], v = l.map(x => x[1]), lo = Math.min(...v), hi = Math.max(...v), X = t => (t - t0) / (t1 - t0 || 1) * W, Y = r => H - 14 - (r - lo) / (hi - lo || 1) * (H - 28)
+  const d = pts.map(([t, r], i) => i ? `H${X(t).toFixed(1)}V${Y(r).toFixed(1)}` : `M${X(t).toFixed(1)} ${Y(r).toFixed(1)}`).join('')
+  return html`<div class="mchart"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="MMR от ${num(lo)} до ${num(hi)}"><path d="${d}" fill="none" stroke="currentColor" stroke-width="3" vector-effect="non-scaling-stroke"/></svg><div class="row dim small"><span>${mday(t0)}</span><span>от ${num(lo)} до ${num(hi)}</span><span>сегодня</span></div></div>`
+}
+function mmrView(p) {
+  wantMmr(); const l = mmrOf(p.id), now = l?.slice(Math.max(0, l.findLastIndex(x => x[3])))
+  if (!l) return db.mmr ? '' : html`<section><h2>История MMR</h2><p class="dim">Загружаю…</p></section>`
+  const rows = l.map((x, i) => i && [x, l[i - 1][1]]).filter(Boolean).reverse(), all = C.mmrSince(l), row = ([x, was]) => html`<div class="line"><span class="who"><b class="n">${num(was)} → ${num(x[1])}</b><span>${mwhen(x)}</span></span><span class="end n">${x[3] ? html`<span class="dim small">пересчёт шкалы</span>` : mdiff(x[1] - was)}</span></div>`
+  return html`<section><h2>История MMR</h2>${rows.length ? html`<p>${all.n ? html`С ${mday(now[0][0])}: ${num(all.from)} → ${num(all.to)}, <b>${mdiff(all.d)}</b>` : `С ${mday(now[0][0])} не менялся: ${num(all.to)}.`}</p>${all.n > 0 && mmrChart(now)}${now.length < l.length && html`<p class="dim small">31 июля 2026 года Valve сжала MMR сильных игроков Dota 2, и в августе на Mixer Cup числа стали намного меньше. Это не слив, поэтому подъём и слив считаются после перевода.</p>`}${rows.slice(0, 5).map(row)}${rows.length > 5 && html`<details class="more"><summary>Ещё ${plural(rows.length - 5, 'изменение', 'изменения', 'изменений')}</summary>${rows.slice(5).map(row)}</details>`}` : html`<p class="dim">С ${mday(l[0][0])} MMR не менялся: ${num(l[0][1])}.</p>`}</section>`
+}
+const SPANS = [['7', 'За неделю'], ['30', 'За месяц'], ['90', 'За 3 месяца'], ['0', 'За всё время']]
+const MSORT = [['up', 'Кто поднял'], ['down', 'Кто слил'], ['new', 'Последние']]
+function mmrPage() {
+  wantMmr()
+  const pick = (k, list) => list.some(x => x[0] === store.get(k)) ? store.get(k) : null, span = pick('mspan', SPANS) || '30', sort = pick('msort', MSORT) || 'up', head = html`<div class="head"><h1>История MMR</h1>${tabs(PLAYERS, 'players/mmr')}</div>`
+  if (!db.mmr) return html`${head}<p class="dim">Загружаю…</p>`
+  const since = +span ? Date.now() / 6e4 - span * 1440 : 0, f = pfind.trim().toLowerCase(), first = Math.min(...Object.values(db.mmr).map(l => l[0][0]))
+  const every = Object.keys(db.mmr).filter(id => db.players.has(id)).map(id => ({p: P(id), m: C.mmrSince(mmrOf(id), since)})).filter(x => x.m.n > 0)
+  const list = every.filter(x => sort === 'new' || (sort === 'up' ? x.m.d > 0 : x.m.d < 0)).sort((a, b) => sort === 'new' ? b.m.at - a.m.at : sort === 'up' ? b.m.d - a.m.d : a.m.d - b.m.d), no = new Map(list.map((x, i) => [x.p.id, i + 1])), found = f ? list.filter(x => (nick(x.p) + ' ' + x.p.n).toLowerCase().includes(f)) : list, rows = found.slice(0, pshow)
+  const seg = (k, list, cur) => html`<div class="row" style="margin-bottom:10px">${list.map(([v, label]) => html`<button class="btn" data-set="${k}:${v}" aria-pressed="${v === cur}">${label}</button>`)}</div>`
+  return html`${head}<p class="dim">Mixer Cup показывает только текущий MMR. Сайт сам записывает каждое изменение. Первые записи: ${mday(first).replace(/\.$/, '')}. Августовский пересчёт MMR после патча 7.41e сливом не считается.</p>${seg('msort', MSORT, sort)}${seg('mspan', SPANS, span)}
+    <input id="pfind" type="search" value="${pfind}" placeholder="Найти по нику" aria-label="Найти игрока в списке" autocomplete="off" style="max-width:360px;margin:8px 0 14px">
+    ${rows.length ? html`<table><thead><tr><th>Игрок</th><th>Изменение</th><th>Когда</th></tr></thead><tbody>${rows.map(({p, m}) => html`<tr class="${p.id === me() ? 'me' : ''}"><td><a class="cell" href="#/player/${p.id}"><span class="rank n">${no.get(p.id)}</span>${ava(p)}<span><b>${nick(p)}</b><span class="dim small n">${num(m.from)} → ${num(m.to)}</span></span></a></td><td class="n strong">${mdiff(m.d)}</td><td class="n dim">${mday(m.at)}</td></tr>`)}</tbody></table>` : html`<p class="dim">${f ? 'Такого ника здесь нет.' : 'За это время никто не менял MMR.'}</p>`}
+    ${found.length > rows.length && html`<div class="under"><button class="btn" data-act="more">Показать ещё, осталось ${found.length - rows.length}</button></div>`}`
+}
+
 function playerHead(p, self) {
   const t = db.teamOf.get(p.id)
   return html`<div class="head" style="margin-bottom:0"><div class="row" style="gap:22px;flex-wrap:nowrap">${ava(p, 'big')}<div><h1>${nick(p)}</h1><p class="dim">${num(p.r)} MMR${roles(p) ? ', ' + roles(p) : ''}${t ? html`, <a href="#/team/${t.id}">${tname(t.id)}</a>` : ''}</p></div></div><div class="row">${!self && p.id !== me() && html`<button class="btn main" data-me="${p.id}">Это я</button>`}<button class="btn" data-act="card" data-id="${p.id}">Скачать карточку</button>${p.acc && !p.guess && html`<a class="btn" href="https://www.dotabuff.com/players/${p.acc}" target="_blank" rel="noopener">Dotabuff</a>`}</div></div>`
@@ -355,7 +391,7 @@ function playerBody(p) {
   const both = vs ? C.common(db.tours, me(), p.id) : [], score = same => { const l = both.filter(x => x.same === same), w = l.filter(x => x.won).length; return [w, l.length - w] }, [tw, tl] = score(true), [vw, vl] = score(false)
   return html`${both.length > 0 && html`<section><h2>Ты и ${nick(p)}</h2><dl class="facts" style="margin-top:0">${fact('В одной команде', tw + tl ? html`${tw}–${tl}` : 'не играли', tw + tl ? plural(tw, 'победа', 'победы', 'побед') + ', ' + plural(tl, 'поражение', 'поражения', 'поражений') : '')}${fact('Друг против друга', vw + vl ? html`${vw}–${vl}` : 'не играли', vw + vl ? 'ты выиграл ' + vw + ', проиграл ' + vl : '')}</dl><details class="more"><summary>Все общие игры: ${both.length}</summary>${both.map(x => html`<a class="line" href="https://www.dotabuff.com/matches/${x.m}" target="_blank" rel="noopener"><span class="who"><b>${x.same ? 'Вместе' : 'Против'}</b><span>${new Date(x.at).toLocaleDateString('ru-RU', {day: 'numeric', month: 'long', year: 'numeric'})}, ${x.t.name}</span></span><span class="end ${x.won ? 'win' : 'loss'}">${x.won ? 'победа' : 'поражение'}</span></a>`)}</details></section>`}
     <section class="cols"><div><h2>Герои</h2>${heroesView(p, null, 8)}</div><div><h2 class="next">Лучшие напарники</h2>${best.length ? best.map(x => playerRow(P(x.id), html`${x.with[0]}–${x.with[1]}`)) : html`<p class="dim">${db.hist ? 'Нужно хотя бы 8 игр в одной команде.' : 'Загружаю…'}</p>`}</div></section>
-    ${moneyView(p.id)}<section><h2>Турниры</h2>${hist.length ? html`<table><thead><tr><th>Турнир</th><th>Игры</th><th class="opt">Матчи</th><th class="opt">Призовые</th><th class="opt">Ночные</th><th>Всего</th><th class="opt">Ставка</th></tr></thead><tbody>${hist.map(x => html`<tr><td>${x.t.name}</td><td class="n">${x.p.w}–${x.p.l}</td><td class="n opt">${usd(x.$.games, 0)}</td><td class="n opt">${x.$.prize ? usd(x.$.prize, 0) : '0'}</td><td class="n opt">${C.nightRule(x.t) ? (x.$.night ? usd(x.$.night, 0) : '0') : 'нет данных'}</td><td class="n strong">${usd(x.$.total, 0)}</td><td class="n opt dim">${x.p.st === 'REFUNDED' ? 'возвращена' : x.p.st === 'SUB' ? 'на замене' : usd(x.p.bid)}</td></tr>`)}</tbody></table>` : html`<p class="dim">Ещё не играл в миксерах.</p>`}</section>`
+    ${mmrView(p)}${moneyView(p.id)}<section><h2>Турниры</h2>${hist.length ? html`<table><thead><tr><th>Турнир</th><th>Игры</th><th class="opt">Матчи</th><th class="opt">Призовые</th><th class="opt">Ночные</th><th>Всего</th><th class="opt">Ставка</th></tr></thead><tbody>${hist.map(x => html`<tr><td>${x.t.name}</td><td class="n">${x.p.w}–${x.p.l}</td><td class="n opt">${usd(x.$.games, 0)}</td><td class="n opt">${x.$.prize ? usd(x.$.prize, 0) : '0'}</td><td class="n opt">${C.nightRule(x.t) ? (x.$.night ? usd(x.$.night, 0) : '0') : 'нет данных'}</td><td class="n strong">${usd(x.$.total, 0)}</td><td class="n opt dim">${x.p.st === 'REFUNDED' ? 'возвращена' : x.p.st === 'SUB' ? 'на замене' : usd(x.p.bid)}</td></tr>`)}</tbody></table>` : html`<p class="dim">Ещё не играл в миксерах.</p>`}</section>`
 }
 // ---------- драфт капитанов ----------
 const DRAFT_NOTE = html`<p class="dim small" style="margin-top:22px">Первым выбирает капитан с самым низким MMR, потом очередь разворачивается. Каждый видит 8 сильнейших свободных. На трёх прошлых драфтах настоящий капитан был в пятёрке самых вероятных в 44% случаев, наугад было бы 21%. <a href="#/replay">Посмотреть прошлый драфт по шагам</a></p>`
@@ -513,6 +549,7 @@ document.addEventListener('click', e => {
   if (b.dataset.w) { const [k, v] = b.dataset.w.split(':'); if (k === 'time') [wv.from, wv.to] = v.split('-').map(Number); else wv[k] = +v; wv.sel = null; drawWards() }
   if (b.dataset.cap) { capView.set(b.dataset.id, b.dataset.cap === '1'); render() }
   if (b.dataset.sort) { store.set('psort2', b.dataset.sort); render() }
+  if (b.dataset.set) { const [k, v] = b.dataset.set.split(':'); store.set(k, v); pshow = 100; render() }
   if (b.dataset.tsort) { store.set('tsort', b.dataset.tsort); render() }
   if (b.dataset.topen) { const id = b.dataset.topen; if (!topen.delete(id)) topen.add(id); render() }
   if (b.dataset.hsort) { store.set('hsort', b.dataset.hsort); render() }
