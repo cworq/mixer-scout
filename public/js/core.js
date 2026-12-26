@@ -520,5 +520,5 @@ export function noteRating(log, id, r, now, gap = 0) {
 export function mmrSince(list, since = 0) {
   if (!list?.length) return null
   const l = list.slice(Math.max(0, list.findLastIndex(x => x[3]))), base = l.filter(x => x[0] <= since).at(-1) || l[0], last = l.at(-1)
-  return {from: base[1], to: last[1], d: last[1] - base[1], at: last[0], n: l.filter(x => x[0] > Math.max(since, l[0][0])).length}
+  return {from: base[1], to: last[1], d: last[1] - base[1], at: last[0], ...(last[2] && {gap: 1}), n: l.filter(x => x[0] > Math.max(since, l[0][0])).length}
 }
