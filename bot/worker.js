@@ -1,5 +1,5 @@
 // Бот уведомлений о редукционе. Живёт в Cloudflare: раз в минуту сам смотрит, сколько мест осталось.
-import {leftOf, parseStart, due, alertText, savedText, HELP, SITE} from './logic.js'
+import {leftOf, parseStart, due, alertText, savedText, HELP, SITE, OWNER, WHO, peopleText} from './logic.js'
 
 // За один запуск бесплатный тариф даёт 50 запросов наружу. Кому не успели, напишем через минуту.
 const BATCH = 40
@@ -19,6 +19,26 @@ async function tg(env, method, body) {
   const j = await r.json().catch(() => ({})); return {ok: !!j.ok, code: r.status, result: j.result, text: j.description || ''}
 }
 const say = (env, chat, text) => tg(env, 'sendMessage', {chat_id: chat, text, reply_markup: {inline_keyboard: [[{text: 'Открыть редукцион', url: SITE}]]}})
+const nameOf = u => [u?.first_name, u?.last_name].filter(Boolean).join(' ')
+// Хозяина узнаём по нику один раз и дальше помним по номеру: ник могут сменить и занять, номер нет.
+async function isOwner(env, chat, username) {
+  const a = await env.DB.prepare('SELECT chat FROM admin').first()
+  if (a) return a.chat === chat
+  if ((username || '').toLowerCase() !== OWNER) return false
+  await env.DB.prepare('INSERT OR IGNORE INTO admin VALUES(1,?)').bind(chat).run()
+  await tg(env, 'setMyCommands', {scope: {type: 'chat', chat_id: chat}, commands: [{command: 'users', description: 'Кто подключён'}, {command: 'status', description: 'Сколько мест осталось'}, {command: 'stop', description: 'Отключить уведомления'}]})
+  await tg(env, 'sendMessage', {chat_id: chat, text: `Внизу появилась кнопка «${WHO}». Её видишь только ты: там все, кто подключил бота, и их настройки.`, reply_markup: {keyboard: [[{text: WHO}]], resize_keyboard: true, is_persistent: true}})
+  return true
+}
+// Имена тех, кто подключился раньше, чем бот начал их записывать.
+async function fillNames(env) {
+  const {results} = await env.DB.prepare('SELECT chat FROM subs WHERE name IS NULL LIMIT 5').all()
+  for (const {chat} of results) {
+    const r = await tg(env, 'getChat', {chat_id: chat}); if (!r.ok && r.code !== 400 && r.code !== 403) continue
+    await env.DB.prepare('UPDATE subs SET name=?,username=? WHERE chat=?').bind(nameOf(r.result), r.result?.username || null, chat).run()
+    await isOwner(env, chat, r.result?.username)
+  }
+}
 // Подпись, по которой узнаём, что запрос пришёл от Telegram.
 async function hookKey(env) {
   const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('hook:' + env.BOT_TOKEN))
@@ -28,14 +48,20 @@ async function hookKey(env) {
 async function onMessage(env, m) {
   const chat = m?.chat?.id, text = m?.text || ''
   if (!chat || m.chat.type !== 'private') return
+  const owner = await isOwner(env, chat, m.from?.username)
+  if (owner && (text === WHO || /^\/users\b/.test(text))) {
+    const {results} = await env.DB.prepare('SELECT * FROM subs ORDER BY at IS NULL, at DESC').all()
+    for (const t of peopleText(results)) await tg(env, 'sendMessage', {chat_id: chat, text: t, link_preview_options: {is_disabled: true}, reply_markup: {keyboard: [[{text: WHO}]], resize_keyboard: true, is_persistent: true}})
+    return
+  }
   if (/^\/stop\b/.test(text)) { await env.DB.prepare('DELETE FROM subs WHERE chat=?').bind(chat).run(); return say(env, chat, 'Отключил. Включить снова можно на сайте.') }
   const want = parseStart(text)
   if (want) {
     const left = await state(env).catch(() => undefined)
     // Порог уже пройден: скажем об этом в ответе, второй раз писать не будем.
     const d = left ? due({...want, told_caps: 0, told_places: 0}, left) : {}
-    await env.DB.prepare('INSERT INTO subs(chat,caps,places,told_caps,told_places) VALUES(?,?,?,?,?) ON CONFLICT(chat) DO UPDATE SET caps=excluded.caps,places=excluded.places,told_caps=excluded.told_caps,told_places=excluded.told_places')
-      .bind(chat, want.caps, want.places, d.caps ? left.id : 0, d.places ? left.id : 0).run()
+    await env.DB.prepare('INSERT INTO subs(chat,caps,places,told_caps,told_places,name,username,at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(chat) DO UPDATE SET caps=excluded.caps,places=excluded.places,told_caps=excluded.told_caps,told_places=excluded.told_places,name=excluded.name,username=excluded.username,at=excluded.at')
+      .bind(chat, want.caps, want.places, d.caps ? left.id : 0, d.places ? left.id : 0, nameOf(m.from), m.from?.username || null, Date.now()).run()
     const note = left === undefined ? savedText(want, null).replace('Сейчас набора нет. Начну следить, как только он откроется.', 'Mixer Cup сейчас не отвечает, проверю ещё раз через минуту.') : savedText(want, left)
     return say(env, chat, d.caps || d.places ? note + '\n\nЭто число уже достигнуто:\n' + alertText(left, d).split('\n').slice(1).join('\n') : note)
   }
@@ -63,7 +89,7 @@ export async function check(env) {
 }
 
 export default {
-  async scheduled(_, env) { await check(env) },
+  async scheduled(_, env) { await check(env); await fillNames(env) },
   async fetch(req, env) {
     const url = new URL(req.url)
     if (!env.BOT_TOKEN) return new Response('Нет ключа бота', {status: 503})

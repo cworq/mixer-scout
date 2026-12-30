@@ -29,3 +29,15 @@ export function savedText(sub, left) {
   return `Готово. Напишу, когда ${want}.\n\n${now}\n\nНа следующих турнирах уведомления придут сами.\nПоменять числа можно на сайте. Отключить: /stop`
 }
 export const HELP = 'Я пишу, когда в редукционе Mixer Cup остаётся мало мест.\n\nВыбери числа на сайте и нажми там «Подключить Telegram».\n\n/status покажет, сколько мест осталось\n/stop отключит уведомления'
+
+// ---------- только для хозяина бота ----------
+export const OWNER = 'takcoma', WHO = '👥 Кто подключён'
+const date = at => new Date(at).toLocaleDateString('ru-RU', {day: 'numeric', month: 'long', timeZone: 'Asia/Almaty'})
+// Список людей и их настроек. Telegram не принимает больше 4096 знаков, поэтому длинный список режем на части.
+export function peopleText(subs) {
+  if (!subs.length) return ['Пока никто не подключён.']
+  const rows = subs.map((x, i) => `${i + 1}. ${(x.name || 'Без имени').slice(0, 60)}${x.username ? ' @' + x.username : ''}\nКапитаны: ${x.caps || 'выкл'}, места: ${x.places || 'выкл'}${x.at ? '. Настроил ' + date(x.at) : ''}`)
+  const out = [`Подключено: ${subs.length}\nЧисла: при скольких оставшихся местах написать.`]
+  for (const r of rows) if ((out.at(-1) + '\n\n' + r).length > 3900) out.push(r); else out[out.length - 1] += '\n\n' + r
+  return out
+}

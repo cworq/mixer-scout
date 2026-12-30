@@ -489,7 +489,7 @@ function bellBox() {
     <div class="cols"><label class="f">Места капитанов: <b id="bcapsay">${t.caps}</b><input id="bcaps" type="range" min="0" max="23" value="${b.caps}"></label><label class="f">Места в составе: <b id="bplacesay">${t.places}</b><input id="bplaces" type="range" min="0" max="115" step="5" value="${b.places}"></label></div>
     <div class="under"><a class="btn main" id="bgo" target="_blank" rel="noopener">Подключить Telegram</a></div>
     <ol><li>Выбери числа ползунками.</li><li>Нажми «Подключить Telegram», откроется бот.</li><li>Нажми в нём «Старт» (Start). Бот ответит, что всё включено.</li></ol>
-    <p class="dim small">Ник вписывать не надо: уведомления придут тому, кто нажал «Старт». Захочешь другие числа, выбери их здесь и подключи ещё раз. Если ссылка не открылась, найди в Telegram <b>@${BOT}</b> и отправь ему <b id="bcode"></b></p></section>`
+    <p class="dim small">Ник вписывать не надо: уведомления придут тому, кто нажал «Старт». Автор сайта видит имя в Telegram и выбранные числа. Захочешь другие числа, выбери их здесь и подключи ещё раз. Если ссылка не открылась, найди в Telegram <b>@${BOT}</b> и отправь ему <b id="bcode"></b></p></section>`
 }
 function bellSet() {
   if (!$('#bcaps')) return

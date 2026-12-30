@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {leftOf, parseStart, due, alertText, savedText} from '../bot/logic.js'
+import {leftOf, parseStart, due, alertText, savedText, peopleText} from '../bot/logic.js'
 const parts = (n, res = 15) => [...Array(n).fill({bidSize: '80.5'}), ...Array(res).fill({bidSize: '1.00'})]
 const T = {id: 37, name: 'Mixer Cup #7'}
 test('бот: резерв за $1 места не занимает', () => {
@@ -26,4 +26,9 @@ test('бот: пишет один раз за турнир и снова на с
 test('бот: тексты', () => {
   assert.equal(alertText(leftOf(T, parts(21)), {caps: true}, 61.234), 'Mixer Cup #7, редукцион\nМест капитанов осталось: 3 из 24.\nЦена сейчас: $61.23.')
   assert.match(savedText({caps: 0, places: 50}, null), /когда мест в составе останется 50\.\n\nСейчас набора нет/)
+})
+test('бот: список людей для хозяина', () => {
+  assert.deepEqual(peopleText([]), ['Пока никто не подключён.'])
+  const [t] = peopleText([{name: 'Иван', username: 'ivan', caps: 5, places: 0, at: Date.UTC(2026, 11, 25, 12)}, {name: '', caps: 0, places: 50}])
+  assert.match(t, /Подключено: 2/); assert.match(t, /1\. Иван @ivan\nКапитаны: 5, места: выкл\. Настроил 25 декабря/); assert.match(t, /2\. Без имени\nКапитаны: выкл, места: 50$/)
 })
