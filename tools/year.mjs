@@ -8,12 +8,18 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), out 
 const read = f => JSON.parse(fs.readFileSync(path.join(root, f), 'utf8'))
 const save = (f, d) => { const s = JSON.stringify(d), p = path.join(out, f); if (!fs.existsSync(p) || fs.readFileSync(p, 'utf8') !== s) fs.writeFileSync(p, s) }
 
+// Игры на замене в супермиксерах есть в счёте, но не в деньгах. Сколько среди них побед, видно по недостающей сумме.
+function paidGames({t, p, m}) {
+  const W = Number(t.winPrize) || 10, L = Number(t.losePrize) || 5, miss = p.w * W + p.l * L - m.games, sw = p.sub ? (miss - L * p.sub) / (W - L) : 0, ok = Number.isInteger(sw) && sw >= 0 && sw <= p.sub
+  return {w: {n: p.w - (ok ? sw : 0), usd: W}, l: {n: p.l - (ok ? p.sub - sw : 0), usd: L}}
+}
+
 export function yearOf({tours, players, alts = new Map(), matches, year = '2026'}) {
   const Y = tours.filter(t => t.startTime?.startsWith(year) && t.status === 'COMPLETE'), nick = id => players.get(id)?.pro || players.get(id)?.n || '?', who = ids => ids.filter(i => i && i !== '?').map(i => [i, nick(i)])
   const res = new Map(), get = id => res.get(id) || (res.set(id, {tours: [], games: []}), res.get(id))
   for (const t of Y) {
     const T = new Map(t.teams.map(x => [x.id, x]))
-    for (const p of t.parts) if (p.w + p.l > 0) get(p.id).tours.push({t, p, team: T.get(p.team), $: money(t, p).total})
+    for (const p of t.parts) if (p.w + p.l > 0) { const m = money(t, p); get(p.id).tours.push({t, p, team: T.get(p.team), m, $: m.total}) }
     for (const g of t.games) if (g.w && !g.wo) for (const [side, l, foe, a, b] of [[1, g.la, g.lb, g.a, g.b], [2, g.lb, g.la, g.b, g.a]]) for (const id of l || []) if (id !== '?') get(id).games.push({t, g, at: Date.parse(g.t), won: g.w === side, mine: l, foe, team: T.get(a)?.name, vs: T.get(b)?.name})
   }
   for (const [id, x] of res) if (!x.tours.length || !players.has(id)) res.delete(id)
@@ -28,6 +34,12 @@ export function yearOf({tours, players, alts = new Map(), matches, year = '2026'
   for (const [id, x] of res) {
     const w = x.tours.reduce((s, r) => s + r.p.w, 0), l = x.tours.reduce((s, r) => s + r.p.l, 0), earn = Math.round(place.get(id) && rank[place.get(id) - 1][1]), acc = players.get(id).acc
     const r = {id, n: nick(id), acc: acc || 0, w, l, tc: x.tours.length, earn, rank: place.get(id), of: res.size}
+    // Из чего сложились деньги. За победу и поражение платят по-разному, в супермиксерах вдвое больше.
+    if (earn > 0) {
+      const rate = k => { const o = new Map(); for (const r of x.tours) { const {n, usd} = paidGames(r)[k]; if (n) o.set(usd, (o.get(usd) || 0) + n) } return [...o].sort((a, b) => a[0] - b[0]).map(([usd, n]) => [n, usd]) }
+      const sum = l => l.reduce((s, [n, usd]) => s + n * usd, 0), part = k => Math.round(x.tours.reduce((s, r) => s + r.m[k], 0)), win = rate('w'), lose = rate('l'), paid = part('games')
+      r.pay = {games: paid, ...(sum(win) + sum(lose) === paid ? {win, lose} : {big: x.tours.every(r => r.t.kind) ? 2 : x.tours.some(r => r.t.kind) ? 1 : 0}), prize: part('prize'), night: part('night'), sub: x.tours.reduce((s, r) => s + (r.p.sub || 0), 0), by: x.tours.slice().sort((a, b) => Date.parse(a.t.startTime) - Date.parse(b.t.startTime)).map(r => [r.t.name, Math.round(r.$)])}
+    }
     // Лучший турнир: титул важнее, дальше призовые места, дальше деньги.
     const score = r => (r.team?.place <= 3 ? 1e6 * (4 - r.team.place) : 0) + (r.t.kind ? 1e5 : 0) * (r.team?.place <= 3 ? 1 : 0) + r.$, best = x.tours.slice().sort((a, b) => score(b) - score(a))[0]
     const wins = x.tours.filter(r => r.team?.place === 1).length, pl = best.team?.place || 0

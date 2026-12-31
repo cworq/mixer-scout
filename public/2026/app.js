@@ -41,6 +41,13 @@ function best(r) {
   return S(bg('bg-stone.jpg', 'radial-gradient(circle at 50% 36%,#0f7a6fcc,#090d1100 42%),linear-gradient(#090d1100,#090d11cc)'),
     `${head}<p style="font-size:5.4cqw;margin-top:2cqw">${esc(b.name)}</p><p class="dim" style="margin-top:1cqw">${f ? `Финал ${b.final[0]}:${b.final[1]} против ${esc(f.replace(/^Final /, ''))}. ` : ''}${wins(b.w)} и ${loss(b.l)}${top ? `, заработал $${num(b.earn)}` : ''}.${b.wins > 1 ? ` Всего титулов за год: ${b.wins}.` : ''}</p><div class="g"></div>${b.five.length > 1 ? `<div class="panel">${b.team ? `<p style="margin-bottom:3cqw">${name(b.team, 8, 70)}</p>` : ''}${team(b.five)}</div>` : ''}`)
 }
+function cash(r) {
+  const p = r.pay, sum = l => l.reduce((s, [n, usd]) => s + n * usd, 0), how = (l, f) => l.map(([n, usd]) => `${f(n)} по $${usd}`).join(', ')
+  const rows = [...(p.win ? [[sum(p.win), 'Победы', how(p.win, n => n), '#2bffe8'], [sum(p.lose), 'Поражения', how(p.lose, n => n), '#ff5a47']] : [[p.games, 'Сыгранные матчи', p.big === 2 ? 'победа $20, поражение $10' : 'победа $10, поражение $5' + (p.big ? ', в супермиксерах вдвое больше' : ''), '#2bffe8']]), [p.prize, 'Призовые', 'за места в топ-3', '#ffc64a'], [p.night, 'Ночные серии', 'за ночные игры подряд', '#8f9bff']].filter(x => x[0] > 0)
+  const top = Math.max(...p.by.map(x => x[1])), best = p.by.find(x => x[1] === top)
+  return S(bg('bg-stone.jpg', 'radial-gradient(circle at 50% 8%,#0f7a6faa,#090d1100 48%),linear-gradient(#090d1100,#090d11aa)'),
+    `<h2>Ты заработал</h2><b class="a" id="sum" style="font-size:33cqw;margin:2cqw 0 0 -1cqw">$${num(r.earn)}</b><div class="g"></div><div class="split">${rows.map(x => `<i style="flex:${x[0]};background:${x[3]}"></i>`).join('')}</div><div class="pay">${rows.map(x => `<div><i style="background:${x[3]}"></i><p>${x[1]}<br><span class="dim sm">${x[2]}</span></p><b>$${num(x[0])}</b></div>`).join('')}</div><div class="g"></div>${p.by.length > 1 ? `<div class="cols">${p.by.map((x, i) => `<i style="--i:${i};height:${Math.max(3, x[1] / top * 100)}%${x === best ? ';background:var(--a)' : ''}"></i>`).join('')}</div><p class="sm dim" style="margin-top:2cqw">По турнирам. Больше всего: ${esc(best[0])}, $${num(top)}</p><div class="g"></div>` : ''}<p class="sm panel" style="padding:3cqw 4cqw">Хайлайты мы не считали. Розыгрыши и бонусы за друзей тоже.${p.sub ? ` И ещё ${games(p.sub)} на замене в супермиксере: кому за них заплатили, неизвестно.` : ''}</p>`)
+}
 function heroes(r) {
   const l = r.heroes, few = r.hg < r.w + r.l
   return S(bg('bg-dire.jpg', dark('b0', 'f5')),
@@ -87,7 +94,8 @@ function show() {
   V.querySelectorAll('.c>*').forEach((e, i) => e.style.setProperty('--k', i))
   V.querySelectorAll('.rub').forEach(i => i.onerror = () => i.remove())
   $('.pr').innerHTML = L.map((_, i) => `<u class="${i <= n ? 'on' : ''}"></u>`).join(''); end.hidden = n < L.length - 1
-  const w = $('#w'), l = $('#l')
+  const w = $('#w'), l = $('#l'), sum = $('#sum')
+  if (sum && !calm) { const t0 = performance.now(); sum.textContent = '$0'; tm = setInterval(() => { const k = Math.min(1, Math.max(0, (performance.now() - t0 - 200) / 1300)); sum.textContent = '$' + num(me.earn * (1 - (1 - k) ** 3)); if (k === 1) clearInterval(tm) }, 40) }
   if (w && !calm) { const s = me.mate.s, t0 = performance.now(), N = s.length; w.textContent = l.textContent = 0; tm = setInterval(() => { const i = Math.min(N, Math.max(0, Math.floor((performance.now() - t0 - 500) / (3700 / N)) + 1)), q = [...s.slice(0, i)].filter(x => x === 'W').length; w.textContent = q; l.textContent = i - q; if (i === N) clearInterval(tm) }, 50) }
 }
 const go = d => { const x = Math.min(L.length - 1, Math.max(0, n + d)); if (x !== n) { n = x; show() } }
@@ -99,7 +107,7 @@ async function open(id) {
   if (!store.get('me')) store.set('me', id)
   pub = null; const mine = me
   if (me.acc && me.hero) fetch(`https://api.opendota.com/api/players/${me.acc}/wl?hero_id=${me.hero[0]}&date=365&lobby_type=7`).then(r => r.ok ? r.json() : null).then(x => { if (x?.win >= 0 && me === mine) pub = x }).catch(() => {})
-  L = [intro, year, best, me.heroes.length >= 3 && heroes, me.hero && main1, me.back && back, me.run && run, me.mate && mate, last].filter(Boolean); n = 0
+  L = [intro, year, best, me.pay && cash, me.heroes.length >= 3 && heroes, me.hero && main1, me.back && back, me.run && run, me.mate && mate, last].filter(Boolean); n = 0
   $('#ask').hidden = true; main.hidden = false; show(); main.focus({preventScroll: true})
   for (const f of ['bg-map.jpg', 'bg-stone.jpg', 'bg-dire.jpg', 'cup.webp', ...(me.hero ? [`h/${H[me.hero[0]]?.[1]}.webp`] : [])]) new Image().src = '/2026/' + f
 }
