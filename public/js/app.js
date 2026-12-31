@@ -105,7 +105,7 @@ const PLAYERS = [['players', 'Все'], ['players/now', 'В составах'], 
 // Прогноз драфта имеет смысл, только когда места купили все 24 капитана. Резерв за $1 капитанами не считается.
 const capsN = () => Math.min(24, (db.red?.parts || []).filter(p => !C.isReserve(p) && !['REFUNDED', 'DISQUALIFIED', 'OFF'].includes(p.st)).length)
 const capsReady = () => db.red?.status === 'SEED' || capsN() >= 24
-const next = () => [['reduction', 'Цена'], ['draft', capsReady() ? 'К кому попаду' : `К кому попаду (${capsN()} из 24)`], ['replay', 'Прошлый драфт']]
+const next = () => [['reduction', 'Цена'], ['draft', capsReady() ? 'Симуляция драфта' : `Симуляция драфта (${capsN()} из 24)`], ['replay', 'Прошлый драфт']]
 
 // Герои игрока. foe: команда соперника, тогда отмечаем, кого из этих героев она банит.
 function heroesView(p, foe, limit = 6) {
@@ -252,16 +252,15 @@ const pages = {
     if (!p) return html`${head}${pick}${DRAFT_NOTE}`
     const d = draftFor(id, asCap), pos = new Map(d.order.slice(0, 24).map((c, i) => [c.id, i + 1])), took = d.live && db.picks.find(e => e.user?.id === id)
     const intro = html`<div class="row" style="margin-bottom:18px"><button class="btn" data-cap="0" data-id="${id}" aria-pressed="${!asCap}">Как игрок</button><button class="btn" data-cap="1" data-id="${id}" aria-pressed="${!!asCap}">Как капитан</button></div>
-      ${took ? html`<p><b>${nick(p)} уже в команде ${short(took.team.name)}.</b></p>` : d.live ? html`<p><b>Драфт идёт, выбрано ${d.done.filter(Boolean).length} из 96.</b></p>` : html`${reserve && html`<p><b>Сейчас это резерв за $1: в драфт с ним не попадают.</b> Ниже расчёт на случай, если купить место.</p>`}${d.known < 120 && html`<p class="dim">Места купили ${d.known} из 120, остальных я взял из «${db.cur.name}». Чем больше ставок, тем точнее прогноз.</p>`}`}`
+      ${took ? html`<p><b>${nick(p)} уже в команде ${short(took.team.name)}.</b></p>` : d.live ? html`<p><b>Драфт идёт, выбрано ${d.done.filter(Boolean).length} из 96.</b></p>` : html`${reserve && html`<p><b>Сейчас это резерв за $1: в драфт с ним не попадают.</b> Ниже расчёт на случай, если купить место.</p>`}${d.known < 120 && html`<p class="dim">Места купили ${d.known} из 120, остальных я взял из «${db.cur.name}», они помечены «место не купил». Чем больше ставок, тем точнее симуляция.</p>`}`}`
     const cards = d.live && db.choices.length > 0 && html`<section><h2>Сейчас перед капитаном</h2><div class="cards">${db.choices.map(P).map(x => html`<a class="pick" href="#/player/${x.id}">${ava(x)}<b>${nick(x)}</b><span>${num(x.r)} MMR</span></a>`)}</div></section>`
     if (d.out && !took) return html`${head}${intro}<p>${asCap ? 'Среди капитанов' : 'Среди игроков, которых выбирают капитаны,'} ${you ? 'тебя' : nick(p)} нет.${mine && !reserve ? (asCap ? '' : ' Возможно, это капитан: нажми «Как капитан».') : ' Место в этом турнире не куплено.'}</p>${cards}${pick}`
     if (asCap) {
-      const turns = d.order.map((c, i) => c.id === id ? i + 1 : 0).filter(Boolean), list = d.pool.map(x => ({x, s: d.sim.get(x.id).by.find(b => b.id === id)})).filter(q => q.s?.seen > .3).sort((a, b) => b.s.seen - a.s.seen || b.x.r - a.x.r)
-      return html`${head}${intro}<dl class="facts">${fact('MMR', num(p.r))}${fact('Очередь', turns[0] + '-й', 'из 24 капитанов')}${fact('Пики', turns.slice(0, 2).join(' и '), 'потом ' + turns.slice(2).join(' и '))}</dl>${cards}<section><h2>Кто появится в списке</h2><table><thead><tr><th>Игрок</th><th class="opt">MMR</th><th>Шанс увидеть</th></tr></thead><tbody>${list.slice(0, 24).map(({x, s}) => html`<tr><td>${playerCell(x, roles(x))}</td><td class="n opt">${num(x.r)}</td><td class="n strong">${pct(s.seen)}</td></tr>`)}</tbody></table></section>${DRAFT_NOTE}${pick}`
+      return html`${head}${intro}${cards}${mockView(d, id, you)}${DRAFT_NOTE}${pick}`
     }
     if (took) return html`${head}${intro}${pick}`
     const s = d.sim.get(id); if (!s) return html`${head}${intro}${pick}`
-    return html`${head}${intro}<dl class="facts">${fact('MMR', num(p.r), `${s.rank}-й по силе из ${d.pool.length}`)}${fact('Заберут', s.turn ? Math.round(s.turn) + '-м' : 'не выберут', s.turn ? 'примерно, из 96 пиков' : '')}${fact('Круг', Math.min(4, Math.ceil((s.turn || 1) / 24)), 'из четырёх')}</dl>${cards}
+    return html`${head}${intro}<dl class="facts">${fact('MMR', num(p.r), `${s.rank}-й по силе из ${d.pool.length}`)}${fact('Заберут', s.turn ? Math.round(s.turn) + '-м' : 'не выберут', s.turn ? 'примерно, из 96 пиков' : '')}${fact('Круг', Math.min(4, Math.ceil((s.turn || 1) / 24)), 'из четырёх')}</dl>${cards}${oneDraft(d, id, you)}
       <section><h2>Самые вероятные капитаны</h2><table><thead><tr><th>Капитан</th><th class="opt">Выбирает</th><th>Увидит</th><th>Возьмёт</th></tr></thead><tbody>${s.by.slice(0, 8).map(b => html`<tr><td>${playerCell(P(b.id), num(P(b.id).r) + ' MMR' + (db.mates(b.id, id) ? ', уже играли вместе' : ''))}</td><td class="n opt">${pos.get(b.id)}-м</td><td class="n">${pct(b.seen)}</td><td class="n strong">${pct(b.p)}</td></tr>`)}</tbody></table></section>${DRAFT_NOTE}${pick}`
   },
   wards(arg) {
@@ -394,7 +393,7 @@ function playerBody(p) {
     ${mmrView(p)}${moneyView(p.id)}<section><h2>Турниры</h2>${hist.length ? html`<table><thead><tr><th>Турнир</th><th>Игры</th><th class="opt">Матчи</th><th class="opt">Призовые</th><th class="opt">Ночные</th><th>Всего</th><th class="opt">Ставка</th></tr></thead><tbody>${hist.map(x => html`<tr><td>${x.t.name}</td><td class="n">${x.p.w}–${x.p.l}</td><td class="n opt">${usd(x.$.games, 0)}</td><td class="n opt">${x.$.prize ? usd(x.$.prize, 0) : '0'}</td><td class="n opt">${C.nightRule(x.t) ? (x.$.night ? usd(x.$.night, 0) : '0') : 'нет данных'}</td><td class="n strong">${usd(x.$.total, 0)}</td><td class="n opt dim">${x.p.st === 'REFUNDED' ? 'возвращена' : x.p.st === 'SUB' ? 'на замене' : usd(x.p.bid)}</td></tr>`)}</tbody></table>` : html`<p class="dim">Ещё не играл в миксерах.</p>`}</section>`
 }
 // ---------- драфт капитанов ----------
-const DRAFT_NOTE = html`<p class="dim small" style="margin-top:22px">Первым выбирает капитан с самым низким MMR, потом очередь разворачивается. Каждый видит 8 сильнейших свободных. На трёх прошлых драфтах настоящий капитан был в пятёрке самых вероятных в 44% случаев, наугад было бы 21%. <a href="#/replay">Посмотреть прошлый драфт по шагам</a></p>`
+const DRAFT_NOTE = html`<p class="dim small" style="margin-top:22px">Первым выбирает капитан с самым низким MMR, потом очередь разворачивается. Каждый видит 8 сильнейших свободных. На пяти прошлых драфтах из восьми игроков, которых симуляция ставила капитану на пик, у него и правда были 5–6. <a href="#/replay">Посмотреть прошлый драфт по шагам</a></p>`
 function draftField(id, asCap) {
   const r = db.red, live = r?.status === 'SEED', real = r ? r.parts.filter(p => !C.isReserve(p) && !['REFUNDED', 'DISQUALIFIED', 'OFF'].includes(p.st)).sort((a, b) => b.bid - a.bid).slice(0, C.SLOTS) : []
   let caps = C.guessCaptains(real).map(p => p.id), pool = real.map(p => p.id).filter(x => !caps.includes(x))
@@ -416,6 +415,39 @@ function draftFor(id, asCap) {
   const key = [f.caps.map(c => c.id + c.r), f.pool.map(p => p.id + p.r), done].join('|')
   if (key !== simKey) { db.mates ??= C.matesIndex(db.tours); simVal = C.simulateDraft({captains: f.caps, pool: f.pool, done, mates: db.mates, runs: 800}); simKey = key }
   return {...f, sim: simVal, live, done, order: C.draftOrder(f.caps)}
+}
+// Симуляция: один расклад драфта, который можно переигрывать. mine: кого капитан решил взять, tab: какой пик открыт.
+const mocks = new Map(), mockOf = id => mocks.get(id) || mocks.set(id, {seed: 1, mine: [], tab: -1}).get(id)
+let chanceKey = '', chanceVal = null
+const mockOpt = (d, id, m) => ({captains: d.caps, pool: d.pool, order: d.order, done: d.done, mates: db.mates, me: id, mine: m.mine})
+const bought = id => db.red?.status === 'SEED' || !!db.red?.parts.some(p => p.id === id && !C.isReserve(p) && !['REFUNDED', 'DISQUALIFIED', 'OFF'].includes(p.st))
+const ALLROLES = [['керри', ['CARRY']], ['мид', ['MID', 'MIDLANER']], ['оффлейн', ['OFFLANER']], ['четвёрка', ['SOFT_SUPPORT']], ['пятёрка', ['HARD_SUPPORT']]]
+const noRole = five => ALLROLES.filter(([, k]) => !five.some(p => p.roles?.some(x => k.includes(x)))).map(x => x[0])
+const mmrSum = five => five.reduce((s, p) => s + p.r, 0)
+const teamPlace = (run, id) => run.teams.map(t => [t.c.id, mmrSum(t.five)]).sort((a, b) => b[1] - a[1]).findIndex(t => t[0] === id) + 1
+const fiveView = (five, title, note) => html`<div class="panel five"><h3>${title}</h3><div>${five.map((p, i) => html`<a href="#/player/${p.id}">${ava(p)}<b>${nick(p)}</b><span>${i ? roles(p) : 'капитан'}</span></a>`)}</div><p class="dim">${note}</p></div>`
+const wholeDraft = run => html`<details><summary>Весь драфт в этом раскладе</summary><div class="wide-t"><table><thead><tr><th>Капитан</th>${[1, 2, 3, 4].map(k => html`<th class="l">${k}-й пик</th>`)}</tr></thead><tbody>${run.teams.slice().sort((a, b) => a.c.r - b.c.r).map(t => html`<tr><td><b>${nick(t.c)}</b></td>${[1, 2, 3, 4].map(k => html`<td class="l">${t.five[k] ? nick(t.five[k]) : ''}</td>`)}</tr>`)}</tbody></table></div></details>`
+function mockView(d, id, you) {
+  const m = mockOf(id), opt = mockOpt(d, id, m), run = C.mockDraft({...opt, rnd: C.seeded(m.seed)}), own = run.steps.filter(s => s.k >= 0), key = simKey + id + m.mine
+  if (!own.length) return ''
+  if (key !== chanceKey) { chanceVal = C.turnChances(opt); chanceKey = key }
+  const left = own.findIndex(s => s.how !== 'real'), k = m.tab >= 0 && own[m.tab] ? m.tab : Math.max(0, left), x = own[k], ch = chanceVal[k] || new Map(), five = run.teams.find(t => t.c.id === id).five
+  const shown = new Set(x.cards.map(p => p.id)), more = [...ch].filter(([q, c]) => !shown.has(q) && c >= .05).sort((a, b) => b[1] - a[1]).slice(0, 10), before = run.steps.filter(s => s.n < x.n && s.k < 0 && s.p && (k === 0 || s.n > own[k - 1].n)), miss = noRole(five)
+  return html`<section class="mock"><h2>${you ? 'Твои четыре пика' : 'Четыре пика ' + nick(P(id))}</h2><p class="dim">Нажми на карточку, чтобы взять игрока. Дальше драфт пересчитается под этот выбор.</p>
+    <div class="slots">${own.map((s, i) => html`<button data-mtab="${i}" data-id="${id}" aria-pressed="${i === k}"><span>${i + 1}-й пик</span>${s.p && ava(s.p)}<b>${s.p ? nick(s.p) : 'пропуск'}</b><span class="${s.how}">${s.how === 'real' ? 'уже в команде' : s.how === 'mine' ? 'выбран' : 'подсказка'}</span></button>`)}</div>
+    <h3>${you ? 'Ты увидишь' : 'Увидит'} на ${k + 1}-м пике</h3><p class="dim">Это ${x.n}-й выбор из 96. ${x.how === 'real' ? 'Он уже сделан.' : 'Процент: как часто игрок попадается именно на этом пике. Зелёная рамка: кого подсказывает расчёт.'}${x.cards.length < C.WINDOW ? ` Свободных к этому пику останется всего ${x.cards.length}.` : ''}</p>
+    <div class="cards">${x.cards.map(p => html`<button class="pick ${p.id === x.p?.id ? (x.how === 'sim' ? 'hint' : 'took') : ''}" data-take="${p.id}" data-id="${id}" data-k="${k}" ${x.how === 'real' ? new Raw('disabled') : ''}>${ava(p)}<b>${nick(p)}</b><span>${num(p.r)} MMR</span><span>${roles(p)}</span>${!bought(p.id) && html`<span class="nb">место не купил</span>`}${x.how !== 'real' && html`<span class="n odd">${pct(Math.min(1, ch.get(p.id) || 0))}</span>`}</button>`)}</div>
+    <div class="row acts"><button class="btn main" data-reroll="${id}">Другой расклад</button>${m.mine.some(Boolean) && html`<button class="btn" data-clear="${id}">Сбросить мой выбор</button>`}</div>
+    ${x.how !== 'real' && more.length > 0 && html`<h3>Кто ещё может попасться на ${k + 1}-м пике</h3><div class="maybe">${more.map(([q, c]) => html`<a href="#/player/${q}">${ava(P(q), 'sm')}<b>${nick(P(q))}</b><span class="n">${num(P(q).r)}</span><span class="n">${pct(Math.min(1, c))}</span></a>`)}</div>`}
+    ${fiveView(five, you ? 'Твоя пятёрка' : 'Пятёрка', html`Всего ${num(mmrSum(five))} MMR, ${teamPlace(run, id)}-е место из ${run.teams.length} по сумме. ${miss.length ? 'В команде не хватает: ' + miss.join(', ') + '.' : 'Все роли закрыты.'}`)}
+    ${before.length > 0 && html`<details><summary>${k ? `Кого заберут между ${k}-м и ${k + 1}-м пиком` : 'Кого заберут до 1-го пика'}: ${before.length}</summary><p>${before.map(s => nick(s.p)).join(', ')}</p></details>`}${wholeDraft(run)}</section>`
+}
+// Для игрока: один расклад целиком, кто взял и с кем он оказался.
+function oneDraft(d, id, you) {
+  const m = mockOf(id), run = C.mockDraft({...mockOpt(d, id, {mine: []}), rnd: C.seeded(m.seed)}), s = run.steps.find(s => s.p?.id === id)
+  const five = s && run.teams.find(t => t.c.id === s.c.id).five
+  return html`<section class="mock"><h2>Как может пройти драфт</h2>${s ? html`<p>${you ? 'Тебя берёт' : 'Берёт'} <b>${nick(s.c)}</b> на ${five.findIndex(p => p.id === id)}-м пике. Это ${s.n}-й выбор из 96.</p>${fiveView(five, 'Команда ' + nick(s.c), html`Всего ${num(mmrSum(five))} MMR, ${teamPlace(run, s.c.id)}-е место из ${run.teams.length} по сумме.`)}` : html`<p>В этом раскладе ${you ? 'тебя' : 'игрока'} никто не взял.</p>`}
+    <div class="row acts"><button class="btn main" data-reroll="${id}">Другой расклад</button></div>${wholeDraft(run)}</section>`
 }
 const rate = ([w, l]) => (w + 2) / (w + l + 4)
 const changes = list => list.length ? list.map(c => html`<div style="padding:9px 0">${T(c.team.id) ? html`<a href="#/team/${c.team.id}">${tname(c.team.id)}</a>` : c.team.name} <span class="dim small">${when(c.at)}${c.role === 'CAPTAIN' ? ', капитан' : ''}</span><br>${c.off.length > 0 && html`<span class="loss">${c.off.map(x => x.n).join(', ')}</span>`}${c.off.length > 0 && c.in.length > 0 && ' → '}${c.in.map((x, i) => html`${i ? ', ' : ''}<a class="win" href="#/player/${x.id}">${x.n}</a>`)}</div>`) : html`<p class="note">Замен не было.</p>`
@@ -548,6 +580,10 @@ document.addEventListener('click', e => {
   if (b.dataset.pin) { wv.sel = wv.sel === +b.dataset.pin ? null : +b.dataset.pin; drawWards(); $(`.spot[data-pin="${b.dataset.pin}"]`)?.focus({preventScroll: true}) }
   if (b.dataset.w) { const [k, v] = b.dataset.w.split(':'); if (k === 'time') [wv.from, wv.to] = v.split('-').map(Number); else wv[k] = +v; wv.sel = null; drawWards() }
   if (b.dataset.cap) { capView.set(b.dataset.id, b.dataset.cap === '1'); render() }
+  if (b.dataset.mtab) { mockOf(b.dataset.id).tab = +b.dataset.mtab; render() }
+  if (b.dataset.take) { const m = mockOf(b.dataset.id), k = +b.dataset.k; m.mine = [...Array.from({length: k}, (_, i) => m.mine[i]), b.dataset.take]; m.tab = Math.min(3, k + 1); render(); $('.slots')?.scrollIntoView({block: 'nearest', behavior: 'smooth'}) }
+  if (b.dataset.reroll) { mockOf(b.dataset.reroll).seed++; render() }
+  if (b.dataset.clear) { Object.assign(mockOf(b.dataset.clear), {mine: [], tab: 0}); render() }
   if (b.dataset.sort) { store.set('psort2', b.dataset.sort); render() }
   if (b.dataset.set) { const [k, v] = b.dataset.set.split(':'); store.set(k, v); pshow = 100; render() }
   if (b.dataset.tsort) { store.set('tsort', b.dataset.tsort); render() }

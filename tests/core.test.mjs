@@ -164,3 +164,13 @@ test('история MMR: пересчёт шкалы не считается с
   add('d', [-30, 6000], [60, 7000]); assert.equal(C.mmrSince(log.d).d, 1000)
   add('e', [-30, 9000], [-10, 7500]); assert.equal(C.mmrSince(log.e).d, -1500)
 })
+test('симуляция: у капитана четыре пика, его выбор соблюдается, игроки не повторяются', () => {
+  const caps = Array.from({length: 24}, (_, i) => ({id: 'c' + i, r: 9000 - i, roles: ['MID']})), pool = Array.from({length: 96}, (_, i) => ({id: 'p' + i, r: 8000 - i * 10, roles: ['CARRY']}))
+  const opt = {captains: caps, pool, mates: () => false, me: 'c20'}, a = C.mockDraft({...opt, rnd: C.seeded(1)}), own = a.steps.filter(s => s.k >= 0)
+  assert.deepEqual(own.map(s => s.n), [4, 45, 52, 93]); assert.equal(new Set(a.steps.map(s => s.p.id)).size, 96)
+  assert.deepEqual(own.map(s => s.cards.length), [8, 8, 8, 4])
+  const want = own[0].cards[6].id, b = C.mockDraft({...opt, mine: [want], rnd: C.seeded(1)}); assert.equal(b.steps[3].p.id, want); assert.equal(b.steps[3].how, 'mine')
+  assert.deepEqual(b.steps.slice(0, 3).map(s => s.p.id), a.steps.slice(0, 3).map(s => s.p.id))
+  const live = C.mockDraft({...opt, done: ['p5', null, 'p0', 'p9'], rnd: C.seeded(1)}); assert.deepEqual(live.steps.slice(0, 4).map(s => s.p?.id ?? null), ['p5', null, 'p0', 'p9']); assert.equal(live.steps[3].how, 'real')
+  const ch = C.turnChances(opt, 40); assert.equal(ch.length, 4); assert.ok(Math.abs([...ch[0].values()].reduce((x, y) => x + y) - 8) < 1e-6)
+})

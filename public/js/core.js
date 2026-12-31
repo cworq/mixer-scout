@@ -421,6 +421,32 @@ export function pickChances(captain, taken, cards, mates = () => false) {
   const sum = w.reduce((a, b) => a + b, 0)
   return w.map(x => x / sum)
 }
+export const seeded = a => () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 }
+// Один полный прогон драфта глазами капитана me. mine: кого он сам решил взять на своих пиках.
+// Если выбранного уже нет среди восьми карточек или выбора нет, берём самого подходящего по расчёту.
+export function mockDraft({captains, pool, order = draftOrder(captains), done = [], mates, me, mine = [], rnd = Math.random}) {
+  const free = pool.slice().sort((a, b) => b.r - a.r), got = new Map(captains.map(c => [c.id, []])), steps = []
+  let own = 0
+  order.forEach((c, i) => {
+    const x = rnd(), k = c.id === me ? own++ : -1, cards = free.slice(0, WINDOW); if (!cards.length) return
+    let at = -1, how = 'sim'
+    if (i < done.length) { at = free.findIndex(p => p.id === done[i]); how = 'real' }
+    else if (k >= 0 && mine[k]) { at = cards.findIndex(p => p.id === mine[k]); how = 'mine' }
+    if (at < 0 && i < done.length) return steps.push({n: i + 1, c, p: null, k, how, cards})
+    if (at < 0) {
+      const w = pickChances(c, got.get(c.id), cards, mates); how = 'sim'
+      if (k >= 0) at = w.indexOf(Math.max(...w)); else { let y = x; at = 0; while (at < w.length - 1 && (y -= w[at]) > 0) at++ }
+    }
+    const p = free.splice(at, 1)[0]; got.get(c.id).push(p); steps.push({n: i + 1, c, p, k, how, cards})
+  })
+  return {steps, teams: captains.map(c => ({c, five: [c, ...got.get(c.id)]}))}
+}
+// На каждом пике капитана: кто и в какой доле прогонов окажется среди его карточек.
+export function turnChances(opt, runs = 300) {
+  const out = []
+  for (let i = 0; i < runs; i++) for (const s of mockDraft({...opt, rnd: seeded(7919 * (i + 1))}).steps) if (s.k >= 0) { const m = out[s.k] ??= new Map(); for (const p of s.cards) m.set(p.id, (m.get(p.id) || 0) + 1 / runs) }
+  return out
+}
 // Восстанавливаем прошлый драфт по журналу: кто выбирал, какие карточки видел, кого взял.
 export function replayDraft(picks, parts, players, mates) {
   const P = id => players.get(id) || {id, r: 0, roles: []}, key = s => (s || '').replace(/^Team /, '').trim().toLowerCase()
