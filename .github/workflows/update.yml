@@ -17,6 +17,7 @@ jobs:
       - run: node --test
       - run: node tools/collect.mjs "$COUNT"
         env: {COUNT: "${{ inputs.count || '40' }}"}
+      - run: node tools/year.mjs
       - name: Сохранить новое
         run: |
           git config user.name "$(git log -1 --format=%an)"

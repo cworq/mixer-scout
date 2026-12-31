@@ -632,6 +632,8 @@ function tick() {
 }
 const failed = () => { db.error = 'Mixer Cup не отвечает. Показаны последние загруженные данные.'; stamp() }
 const pause = ms => new Promise(r => setTimeout(r, ms))
+// Плашку итогов года в феврале убираем сами.
+if (Date.now() > Date.UTC(2027, 1, 1)) $('#y26')?.remove()
 async function boot() {
   for (let n = 1; ; n++) {
     try { await loadBase(); break } catch (e) { console.error(e); app.innerHTML = '<h1>Не удалось загрузить данные</h1><p>Проверь интернет. Пробую ещё раз сам.</p>'; await pause(Math.min(30000, 3000 * n)) }

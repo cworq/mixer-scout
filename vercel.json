@@ -14,7 +14,7 @@
       ]
     },
     {
-      "source": "/(map.webp|icon.svg)",
+      "source": "/(map.webp|icon.svg|2026/h/.*|2026/bg-.*|2026/cup.webp)",
       "headers": [
         {
           "key": "Cache-Control",
