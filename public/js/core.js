@@ -370,12 +370,12 @@ export function payout(wins, games, bid, place, t = {}) {
 
 // ---------- драфт капитанов ----------
 // Правила: первые 24 купивших становятся капитанами. Первым выбирает капитан с самым низким MMR,
-// очередь идёт змейкой. Капитану показывают 8 сильнейших свободных. Веса выбора подобраны на 15 драфтах.
+// и так в каждом круге: с 1-го до 24-го (с января 2027, раньше очередь шла змейкой). Капитану показывают 8 сильнейших свободных. Веса выбора подобраны на 15 драфтах.
 export const WINDOW = 8
 const PICK = {place: 1.0, main: 0.43, any: 0.1, mates: 0.8}
 export function draftOrder(captains, rounds = 4) {
   const asc = captains.slice().sort((a, b) => a.r - b.r || (a.id < b.id ? -1 : 1))
-  return Array.from({length: rounds}, (_, k) => k % 2 ? asc.slice().reverse() : asc).flat()
+  return Array.from({length: rounds}, () => asc).flat()
 }
 // Кто капитан: отметка сайта, а пока её нет, 24 самые дорогие ставки (цена только падает, значит, они были первыми).
 export function guessCaptains(parts, n = 24) {
